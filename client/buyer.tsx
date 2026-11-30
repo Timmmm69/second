@@ -75,7 +75,11 @@ export default function Buyer() {
   if (path.startsWith("/items/")) return <ItemPage key={path} id={path.split("/")[2]} />;
   if (path === "/selection") return <Selection />;
   if (path === "/checkout" || path.startsWith("/checkout/")) return <Checkout key={path} />;
-  if (path.startsWith("/orders/")) return <OrderPage key={path} id={path.split("/")[2]} onInventoryChange={invalidateCatalog} />;
+  if (path.startsWith("/orders/")) {
+    const [route, query] = path.split("?", 2);
+    const params = new URLSearchParams(query);
+    return <OrderPage key={path} id={route.split("/")[2]} section={params.get("section")} justCreated={params.get("created") === "1"} onInventoryChange={invalidateCatalog} />;
+  }
   if (path === "/orders") return <Orders />;
   if (path === "/about") return <About />;
   if (path === "/support") return <Support />;
@@ -713,7 +717,11 @@ function ItemPage({ id }: { id: string }) {
   if (!item)
     return (
       <div className="page">
-        <ErrorBox error={error} retry={reload} />
+        {error instanceof ApiError && [400, 404, 410, 422].includes(error.status)
+          ? <Empty title="Вещь недоступна" action={<Button onClick={() => go("/catalog")}>Открыть магазин</Button>}>
+              Посмотрите другие вещи в магазине.
+            </Empty>
+          : <ErrorBox error={error} retry={reload} />}
       </div>
     );
   const chosen = selectionIds.includes(id);
@@ -1128,7 +1136,7 @@ function Checkout() {
     session.finish();
     tapFeedback("success");
     refreshSelection().catch(() => {});
-    go(`/orders/${order.id}`);
+    go(`/orders/${order.id}?created=1`);
   };
   const findResult = async (key: string) => {
     const response = await api<Order | { result: Order }>(`/operations/${key}`);
@@ -1383,7 +1391,7 @@ function Orders() {
   return (
     <div className="page narrow">
       <div className="section-heading">
-        <h1>Мои обращения</h1>
+        <h1>Мои заявки</h1>
         <button
           className="icon-button"
           aria-label="Уведомления"
@@ -1418,11 +1426,11 @@ function Orders() {
         ).length ? (
         <Empty
           title={
-            tab === "active"
-              ? "Пока нет активных обращений"
-              : "Завершённых обращений пока нет"
+            !data?.orders.length
+              ? "У вас пока нет заявок."
+              : tab === "active" ? "Пока нет активных заявок" : "Завершённых заявок пока нет"
           }
-          action={<Button onClick={() => go("/catalog")}>Выбрать вещи</Button>}
+          action={<Button onClick={() => go("/catalog")}>Открыть магазин</Button>}
         >
           После оформления здесь появятся состав, сроки и следующий шаг.
         </Empty>

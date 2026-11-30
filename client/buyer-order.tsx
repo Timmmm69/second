@@ -1,13 +1,15 @@
-import { useEffect, useState } from "react";
-import { command } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { ApiError, command } from "./api";
 import { useApp } from "./context";
 import { activeLine } from "./buyer-order-data";
 import { Defect, MapLink } from "./buyer-widgets";
-import { Button, Copy, ErrorBox, Field, Icon, Loading, Photo, Sheet, Summary, useLoad } from "./ui";
+import { Button, Copy, Empty, ErrorBox, Field, Icon, Loading, Photo, Sheet, Summary, useLoad } from "./ui";
 import { date, methodNames, money, statusNames, type Draft, type Order } from "./types";
 import { openTelegram } from "./telegram";
 import { productSize } from "../shared/catalog-attributes.js";
 import { defaultBuyerGuide } from "../shared/buyer-guide";
+import { BotNotifications } from "./bot-notifications";
+import { mainMiniAppUrl } from "../shared/telegram-launch.js";
 
 const draftDefault: Draft = {
   method: "PICKUP",
@@ -20,7 +22,9 @@ const draftDefault: Draft = {
   comment: "",
 };
 
-export default function OrderPage({ id, onInventoryChange }: { id: string; onInventoryChange: () => void }) {
+export default function OrderPage({ id, section, justCreated, onInventoryChange }: {
+  id: string; section: string | null; justCreated: boolean; onInventoryChange: () => void;
+}) {
   const { settings, go, toast } = useApp();
   const {
     data: order,
@@ -36,6 +40,18 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
     [code, setCode] = useState(false),
     [chosen, setChosen] = useState<string[]>([]),
     [recipient, setRecipient] = useState<Draft>(draftDefault);
+  const positioned = useRef(false);
+  const orderLoaded = Boolean(order);
+  useEffect(() => {
+    if (!orderLoaded || !section || positioned.current) return;
+    const target = document.getElementById(`order-${section}`);
+    if (!target) return;
+    const frame = requestAnimationFrame(() => {
+      target.scrollIntoView({ block: "start" });
+      positioned.current = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [orderLoaded, section]);
   useEffect(() => {
     const update = () => {
       if (document.visibilityState === "visible") reload();
@@ -63,13 +79,22 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
       setBusy(false);
     }
   };
-  if (loading && !order) return <Loading />;
-  if (!order)
-    return (
-      <div className="page">
-        <ErrorBox error={error} retry={reload} />
-      </div>
-    );
+  if (loading && !order) return <Loading label="Открываем заявку…" />;
+  if (!order) {
+    const status = error instanceof ApiError ? error.status : undefined;
+    const shop = mainMiniAppUrl(settings?.botUsername);
+    if ([400, 403, 404, 422].includes(status ?? 0)) return <div className="page">
+      <Empty title="Заявка недоступна" action={<Button onClick={() => go("/orders")}>Мои заявки</Button>}>
+        Откройте список своих заявок.
+      </Empty>
+    </div>;
+    const message = status === 401 ? "Не удалось войти через Telegram. Откройте магазин ещё раз." :
+      status === 0 ? "Нет соединения. Попробуйте ещё раз." : "Магазин временно недоступен. Попробуйте чуть позже.";
+    return <div className="page"><Empty title={message} action={
+      status === 401 && shop ? <a className="button" href={shop}>Открыть магазин</a> :
+        <Button onClick={status === 401 ? () => location.reload() : reload}>Повторить</Button>
+    } /></div>;
+  }
   const canCancel = [
     "CHECKING",
     "AWAITING_CUSTOMER",
@@ -90,7 +115,7 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
     IN_FULFILLMENT: "Следите за посылкой на официальном сайте перевозчика.",
     AWAITING_CUSTOMER:
       "Магазин предложил изменение. Ознакомьтесь и примите решение до указанного срока.",
-    EXPIRED: "Срок хранения закончился. Вещи вернутся в каталог после осмотра.",
+    EXPIRED: "Срок заявки истёк.",
     RETURNING:
       "Дождитесь возвращения посылки в магазин. Статус обновит сотрудник.",
     FULFILLED: "Получение отмечено. Если возник вопрос, свяжитесь с магазином.",
@@ -127,6 +152,7 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
         )}
         <p className="muted">{next[order.status]}</p>
       </section>
+      {justCreated && <BotNotifications firstOrderId={id} />}
       <ErrorBox error={error || actionError} retry={reload} />
       {order.cancelRequested && (
         <div className="notice">
@@ -138,7 +164,7 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
         </div>
       )}
       {order.proposal && order.status === "AWAITING_CUSTOMER" && (
-        <section className="notice">
+        <section className="notice order-target" id="order-changes">
           <h2>Магазин предлагает изменение</h2>
           <p>{order.proposal.message}</p>
           <p>Ответьте до {date(order.proposal.respondBy)}</p>
@@ -169,8 +195,11 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
           </div>
         </section>
       )}
-      <section className="detail-section">
-        <h2>{order.method === "PICKUP" ? "Наш магазин" : "Получение"}</h2>
+      {section === "changes" && order.proposal && order.status !== "AWAITING_CUSTOMER" && (
+        <p className="muted">Изменения уже рассмотрены</p>
+      )}
+      <section className="detail-section order-target" id={order.method === "PICKUP" ? "order-pickup" : undefined}>
+        <h2>{order.method === "PICKUP" ? "Как забрать" : "Получение"}</h2>
         {order.method === "PICKUP" ? (
           <>
             <p>{settings?.address || "Адрес укажет магазин"}</p>
@@ -178,6 +207,12 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
               <MapLink address={settings?.address} />
               График и исключения — в разделе «О магазине».
             </p>
+            {order.status === "READY_FOR_PICKUP" && (
+              <>
+                <p>Забрать до {date(order.pickupDeadline)}</p>
+                {order.pickupCode && <Button onClick={() => setCode(true)}>Показать код выдачи</Button>}
+              </>
+            )}
           </>
         ) : (
           <>
@@ -193,34 +228,30 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
         <p>{order.recipient?.phone}</p>
       </section>
       {order.shipment && (
-        <section className="detail-section">
+        <section className="detail-section order-target" id="order-tracking">
           <h2>Посылка</h2>
           <p>
             <strong>
               {statusNames[order.shipment.status] || order.shipment.status}
             </strong>
           </p>
-          <Summary label="Трек">{order.shipment.tracking}</Summary>
+          {order.shipment.tracking && <Summary label="Трек">{order.shipment.tracking}</Summary>}
           <p className="small-text">
             Обновлено {date(order.shipment.updatedAt)} · {order.shipment.source}
           </p>
-          <a
+          {order.shipment.trackingUrl ? <a
             className="button secondary"
-            href={
-              order.shipment.trackingUrl ||
-              (order.method === "BELPOST"
-                ? `https://belpost.by/Otslezhivaniye-otpravleniy?number=${encodeURIComponent(order.shipment.tracking)}`
-                : `https://evropochta.by/track/?number=${encodeURIComponent(order.shipment.tracking)}`)
-            }
+            href={order.shipment.trackingUrl}
             target="_blank"
             rel="noreferrer"
           >
             Отследить посылку ↗
-          </a>
+          </a> : <p>Номер отслеживания пока недоступен.</p>}
         </section>
       )}
+      {section === "tracking" && !order.shipment && <p className="muted">Номер отслеживания пока недоступен.</p>}
       {Boolean(order.returnCases?.length) && (
-        <section className="detail-section">
+        <section className="detail-section order-target" id="order-return">
           <h2>Возврат и рассмотрение</h2>
           {order.returnCases?.map((ret) => (
             <div className="notice" key={ret.id}>
@@ -283,9 +314,6 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
           : settings?.buyerGuide?.shipping || defaultBuyerGuide.shipping}
       </p>
       <div className="button-stack section-space">
-        {order.status === "READY_FOR_PICKUP" && order.pickupCode && (
-          <Button onClick={() => setCode(true)}>Показать код выдачи</Button>
-        )}
         {canEdit && (
           <Button
             secondary

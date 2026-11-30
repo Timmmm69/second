@@ -616,11 +616,11 @@ export function Empty({
     </div>
   );
 }
-export function Loading({ cards = false }: { cards?: boolean }) {
+export function Loading({ cards = false, label = "Загружаем…" }: { cards?: boolean; label?: string }) {
   return (
     <div
       role="status"
-      aria-label="Загрузка"
+      aria-label={label}
       className={cards ? "skeleton-grid" : "loading"}
     >
       {cards ? (
@@ -634,7 +634,7 @@ export function Loading({ cards = false }: { cards?: boolean }) {
       ) : (
         <>
           <span className="spinner" />
-          Загружаем…
+          {label}
         </>
       )}
     </div>

@@ -12,12 +12,9 @@ export default function Support() {
       <p className="lead">Поможем с вещами, получением и возвратом.</p>
       <section className="detail-section">
         <h2>Переписка в Telegram</h2>
-        <p>
-          Откроется личный чат с аккаунтом магазина. Укажите номер вашего
-          обращения и вопрос; фотографии можно отправить в переписке.
-        </p>
         {settings?.telegramUsername ? (
           <>
+            <p>Откроется личный чат с магазином. Если вопрос по заявке, укажите её номер.</p>
             <p className="muted">
               @{settings.telegramUsername.replace(/^@/, "")}
             </p>
@@ -26,7 +23,10 @@ export default function Support() {
             </Button>
           </>
         ) : (
-          <p>Контакт поддержки уточняется.</p>
+          <>
+            <p>Контакт магазина пока не указан.</p>
+            <Button secondary onClick={() => go("/about")}>О магазине и условиях покупки</Button>
+          </>
         )}
       </section>
       {!demo && <Field
