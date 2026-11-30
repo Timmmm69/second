@@ -269,9 +269,8 @@ export async function registerMedia(app: FastifyInstance) {
       assert(asset, 404, "MEDIA", "Фото не найдено");
       // Serialize metadata and image transformation against other edits and item reservation.
       return tx(async (c) => {
-        await c.query("SELECT id FROM items WHERE id=$1 FOR UPDATE", [
-          asset.item_id,
-        ]);
+        const locked = await c.query("SELECT id FROM items WHERE id=$1 FOR UPDATE", [asset.item_id]);
+        assert(locked.rowCount, 404, "ITEM", "Вещь не найдена");
         assert(
           !(
             await c.query("SELECT 1 FROM inventory_claim WHERE item_id=$1", [
@@ -326,7 +325,8 @@ export async function registerMedia(app: FastifyInstance) {
       const a = (await c.query("SELECT * FROM media_assets WHERE id=$1", [id]))
         .rows[0];
       assert(a, 404, "MEDIA", "Фото не найдено");
-      await c.query("SELECT id FROM items WHERE id=$1 FOR UPDATE", [a.item_id]);
+      const locked = await c.query("SELECT id FROM items WHERE id=$1 FOR UPDATE", [a.item_id]);
+      assert(locked.rowCount, 404, "ITEM", "Вещь не найдена");
       assert(
         !(
           await c.query("SELECT 1 FROM inventory_claim WHERE item_id=$1", [

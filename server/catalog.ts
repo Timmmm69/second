@@ -2,6 +2,9 @@ import { parseSizeInput, productColor, productSize } from "../shared/catalog-att
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { rm } from "node:fs/promises";
+import path from "node:path";
+import { config } from "./config.js";
+import { encrypt } from "./crypto.js";
 import { pool } from "./db.js";
 import { AppError, assert } from "./errors.js";
 import { lockItems, setPhysical, audit, idem } from "./inventory.js";
@@ -293,6 +296,68 @@ export async function registerCatalog(app: FastifyInstance) {
       [id, req.actor.id],
     );
     return { ok: true };
+  });
+  // Delete only never-published, unlinked drafts. Commit the entire batch
+  // before removing files, so a rejected operation cannot lose any photos.
+  app.post("/staff/items/bulk-delete-drafts", async (req) => {
+    const b = z.object({
+      items: z.array(z.object({ id: z.uuid(), version: z.number().int() }).strict()).min(1).max(10000),
+      confirmed: z.literal(true),
+    }).strict().parse(req.body);
+    const versions = new Map(b.items.map((item) => [item.id, item.version]));
+    assert(versions.size === b.items.length, 422, "DUPLICATE_ITEMS", "Вещи не должны повторяться");
+    const ids = [...versions.keys()];
+    const result = await idem(
+      req.actor, req.headers["idempotency-key"], "items.bulk-delete-drafts", b,
+      async (c) => {
+        const items = await lockItems(c, ids);
+        for (const item of items) {
+          assert(item.publication === "DRAFT" && ["INTAKE", "AVAILABLE"].includes(item.physical),
+            409, "NOT_DELETABLE_DRAFT", "Удалить можно только неопубликованные черновики");
+          assert(item.version === versions.get(item.id), 409, "VERSION",
+            "Список изменился. Обновите выбранные вещи");
+        }
+        const { rows: [history] } = await c.query(
+          "SELECT EXISTS(" +
+          "SELECT 1 FROM items WHERE id=ANY($1::uuid[]) AND published_snapshot IS NOT NULL " +
+          "UNION ALL SELECT 1 FROM inventory_claim WHERE item_id=ANY($1::uuid[]) " +
+          "UNION ALL SELECT 1 FROM claim_history WHERE item_id=ANY($1::uuid[]) " +
+          "UNION ALL SELECT 1 FROM order_lines WHERE item_id=ANY($1::uuid[]) " +
+          "UNION ALL SELECT 1 FROM lease_lines WHERE item_id=ANY($1::uuid[]) " +
+          "UNION ALL SELECT 1 FROM operation_issues WHERE item_id=ANY($1::uuid[]) " +
+          "UNION ALL SELECT 1 FROM product_documents WHERE item_id=ANY($1::uuid[])" +
+          ") AS linked", [ids],
+        );
+        assert(!history.linked, 409, "DRAFT_LINKED", "В наборе есть вещь, связанная с учётом или обращением");
+        const media = (await c.query<{ id: string }>(
+          "DELETE FROM media_assets WHERE item_id=ANY($1::uuid[]) RETURNING id", [ids],
+        )).rows;
+        await c.query(
+          "UPDATE selections SET item_ids=ARRAY(SELECT x.id FROM unnest(item_ids) WITH ORDINALITY AS x(id,n) WHERE NOT (x.id=ANY($1::uuid[])) ORDER BY x.n),updated_at=now() WHERE item_ids && $1::uuid[]",
+          [ids],
+        );
+        // Keep only the retry keys, not their encrypted copies of deleted cards.
+        await c.query(
+          "UPDATE idempotency_records SET response=$2 WHERE entity_id=ANY($1::uuid[]) AND scope LIKE 'items.%'",
+          [ids, { deletedDraft: true, encrypted: encrypt({ deleted: true }) }],
+        );
+        await c.query("DELETE FROM items WHERE id=ANY($1::uuid[])", [ids]);
+        await c.query(
+          "INSERT INTO audit_events(actor_id,command,entity_type,entity_id) SELECT $1,'ITEM_DRAFT_DELETE','ITEM',id::text FROM unnest($2::uuid[]) AS deleted(id)",
+          [req.actor.id, ids],
+        );
+        return { deletedIds: ids, mediaIds: media.map((asset) => asset.id) };
+      },
+    );
+    // Bounded I/O; replay retries cleanup. Existing orphan sweep covers crashes.
+    let cleanupPending = 0;
+    for (let offset = 0; offset < result.mediaIds.length; offset += 8) {
+      const batch = await Promise.allSettled(result.mediaIds.slice(offset, offset + 8).map((id) =>
+        rm(path.join(config.mediaDir, id), { recursive: true, force: true })));
+      cleanupPending += batch.filter((entry) => entry.status === "rejected").length;
+    }
+    if (cleanupPending) req.log.warn({ cleanupPending }, "Draft photo cleanup will be retried by the existing orphan sweep");
+    return { deletedIds: result.deletedIds, cleanupPending };
   });
   app.post("/staff/items/bulk-hide", async (req) => {
     const b = z

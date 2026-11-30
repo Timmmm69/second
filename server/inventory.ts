@@ -245,6 +245,8 @@ export async function idem<T>(
           "Этот ключ уже использован для другого действия",
         );
       await authorizeReplay(c, actor, old);
+      if (old.response.deletedDraft)
+        throw new AppError(410, "DRAFT_DELETED", "Черновик уже удалён");
       return decrypt(old.response.encrypted) as T;
     }
     const result = await fn(c);
