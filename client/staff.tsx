@@ -1521,7 +1521,7 @@ function StaffOrder({ id }: { id: string }) {
               Готовность доступна после сохранённой проверки каждой вещи.
             </p>
             <Button secondary onClick={() => setPropose(true)}>
-              Недостача — согласовать новый состав
+              Не все вещи найдены
             </Button>
           </div>
         )}

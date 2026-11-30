@@ -54,7 +54,7 @@ export default function Events() {
       {user && (
         <>
           <section className="detail-section">
-            <h2>Сервисные сообщения бота</h2>
+            <h2>Уведомления в Telegram</h2>
             <p>
               Можно разрешить Telegram-боту присылать статусы. Рекламной
               подписки нет.

@@ -541,7 +541,7 @@ export async function confirmOrder(actor: Actor, key: unknown, raw: unknown) {
       method: body.method,
       itemIds,
     });
-    await event(c, o, "ORDER_CREATED", "Заявка принята. Проверяем физическое наличие");
+    await event(c, o, "ORDER_CREATED", "Получили вашу заявку. Проверяем наличие вещей");
     const owners = (await c.query("SELECT id FROM users WHERE role='OWNER'")).rows;
     for (const owner of owners)
       await c.query(
@@ -778,7 +778,7 @@ export async function markReady(c: PoolClient, o: OrderRow, actorId: string) {
       [o.id, deadline, at],
     );
     await bump(c, o, "PREPARING");
-    await event(c, o, "PREPARING", "Вещи проверены. Готовим отправку вручную");
+    await event(c, o, "PREPARING", "Вещи проверены. Готовим посылку к отправке.");
   }
   await setReservation(c, o, "ACTIVE");
   await audit(c, actorId, "orders.ready", "order", o.id);

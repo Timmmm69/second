@@ -60,6 +60,7 @@ test("erroneous shipment confirmation can be undone, then the order cancelled wi
   await correction.getByRole("checkbox", { name: "Посылка не была сдана почте, все вещи в магазине" }).check();
   await correction.getByRole("button", { name: "Отменить отметку об отправке" }).click();
   await expect(correction).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Ожидает отправки", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Отменить заказ и освободить вещи" }).click();
   const cancellation = page.getByRole("dialog", { name: "Отменить заказ" });
   await cancellation.getByRole("checkbox", { name: "Посылка не была сдана почте, все вещи в магазине" }).check();

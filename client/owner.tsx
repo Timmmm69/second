@@ -59,8 +59,8 @@ export default function Owner() {
           ["settings", "Магазин"],
           ["categories", "Категории"],
           ["staff", "Сотрудники"],
-          ["audit", "Журнал"],
-          ["operations", "Работа системы"],
+          ["audit", "История действий"],
+          ["operations", "Состояние системы"],
         ].map(([key, label]) => (
           <button
             key={key}
@@ -72,7 +72,7 @@ export default function Owner() {
           </button>
         ))}
       </div>
-      <div className="workspace-intro"><Icon name={{settings:"pin",categories:"bag",staff:"person",audit:"orders",operations:"settings"}[tab] || "settings"} /><div><h2>{{settings:"Сведения и правила",categories:"Структура каталога",staff:"Команда магазина",audit:"История действий",operations:"Состояние сервисов"}[tab]}</h2><p>{{settings:"Проверяйте изменения перед сохранением. Утверждение документов выполняется отдельно.",categories:"Категории используются в каталоге и редакторе вещей.",staff:"Приглашайте сотрудников по проверенному Telegram ID и управляйте доступом.",audit:"Найдите действие по сотруднику, объекту или дате.",operations:"Проверьте диск, уведомления и открытые проблемы."}[tab]}</p></div></div>
+      <div className="workspace-intro"><Icon name={{settings:"pin",categories:"bag",staff:"person",audit:"orders",operations:"settings"}[tab] || "settings"} /><div><h2>{{settings:"Настройки магазина",categories:"Структура каталога",staff:"Команда магазина",audit:"История действий",operations:"Состояние сервисов"}[tab]}</h2><p>{{settings:"Проверяйте изменения перед сохранением. Утверждение документов выполняется отдельно.",categories:"Категории используются в каталоге и редакторе вещей.",staff:"Приглашайте сотрудников по проверенному Telegram ID и управляйте доступом.",audit:"Найдите действие по сотруднику, объекту или дате.",operations:"Проверьте диск, уведомления и открытые проблемы."}[tab]}</p></div></div>
       {tab === "settings" ? (
         <StoreSettings />
       ) : tab === "categories" ? (
@@ -127,7 +127,7 @@ function StoreSettings() {
       );
       setForm(structuredClone(response));
       await refreshSettings();
-      toast("Настройки сохранены. Действующие сроки не сокращаются.");
+      toast("Настройки сохранены. Ранее обещанные сроки не будут сокращены.");
     } catch (e) {
       setSaveError(e);
     } finally {
@@ -251,7 +251,7 @@ function StoreSettings() {
             </div>
           );
         })}
-        <h3>Исключения по датам</h3>
+        <h3>Особый график работы</h3>
         {Object.entries(form.calendar.exceptions)
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([day, hours]) => (
@@ -319,11 +319,11 @@ function StoreSettings() {
             setExceptionDate("");
           }}
         >
-          Добавить исключение
+          Добавить особый день
         </Button>
       </section>
       <section className="detail-section">
-        <h2>Понятные условия для покупателя</h2>
+        <h2>Тексты для покупателей</h2>
         <p className="muted">Эти тексты показываются в корзине, оформлении и разделе о магазине. Изменение условий закрывает новые оформления до проверки и повторного утверждения.</p>
         {(Object.keys(defaultBuyerGuide) as (keyof typeof defaultBuyerGuide)[]).map(key => <details className="document" key={key}><summary>{{selection:"Что сохраняет корзина",pickupSummary:"Подпись к брони",pickup:"Бронь и примерка",shippingSummary:"Подпись к доставке",shipping:"Доставка и расчёты",dispatch:"Срок и передача посылки",cancellation:"Отмена",returns:"Возвраты и обращения",privacy:"Данные для получения"}[key]}</summary><Textarea label="Текст для покупателя" rows={key.endsWith("Summary") ? 2 : 5} value={form.buyerGuide?.[key] || defaultBuyerGuide[key]} onChange={value => { set("buyerGuide", {...defaultBuyerGuide,...form.buyerGuide,[key]:value}); set("documentStatus","DRAFT"); set("acceptingOrders",false); }} /></details>)}
       </section>
@@ -368,7 +368,7 @@ function StoreSettings() {
         )}
       </section>
       <section className="detail-section">
-        <h2>Почтовые способы</h2>
+        <h2>Способы доставки</h2>
         <p className="small-text">
           Включите способы, которыми магазин готов отправлять вещи вручную после проверки заявки.
         </p>
@@ -392,14 +392,14 @@ function StoreSettings() {
         ))}
       </section>
       <section className="detail-section">
-        <h2>Новые оформления</h2>
+        <h2>Приём заявок</h2>
         <label className="check-row">
           <input
             type="checkbox"
             checked={form.acceptingOrders}
             onChange={(e) => set("acceptingOrders", e.target.checked)}
           />
-          <span>Принимать новые брони и заявки</span>
+          <span>Принимать новые заявки</span>
         </label>
         <p className="small-text">
           Выключение не отменяет действующие обязательства. Перед запуском
@@ -498,7 +498,7 @@ function StaffAccess() {
         <Loading />
       ) : (
         <section className="detail-section">
-          <h2>Действующие доступы</h2>
+          <h2>Сотрудники с доступом</h2>
           {data?.staff.map((staff) => (
             <div className="staff-access-row" key={staff.id}>
               <div>
@@ -533,7 +533,7 @@ function StaffAccess() {
                     }
                   }}
                 >
-                  Отозвать
+                  Отозвать доступ
                 </Button>
               )}
             </div>
@@ -553,7 +553,7 @@ function StaffAccess() {
           onChange={(e) => setId(e.target.value)}
         />
         <Button disabled={busy || !/^\d+$/.test(id)} onClick={inviteAction}>
-          Создать одноразовое приглашение
+          Создать приглашение
         </Button>
         {invite && (
           <div className="notice">
@@ -639,7 +639,7 @@ function Operations() {
   return (
     <div>
       <div className="section-heading">
-        <h2>Работа системы</h2>
+        <h2>Состояние системы</h2>
         <button className="icon-button" aria-label="Обновить" onClick={reload}>
           <Icon name="refresh" />
         </button>
@@ -651,7 +651,7 @@ function Operations() {
         data && (
           <>
             <section className="detail-section">
-              <h3>Постоянный диск</h3>
+              <h3>Хранилище данных</h3>
               <Summary label="Свободно">
                 {typeof (data.disk?.availableBytes ?? data.disk?.freeBytes) ===
                 "number"
@@ -682,7 +682,7 @@ function Operations() {
               )}
             </section>
             <section className="detail-section">
-              <h3>Проблемы операций</h3>
+              <h3>Требуют внимания</h3>
               {!data.issues?.length ? (
                 <p className="muted">Открытых проблем нет.</p>
               ) : (

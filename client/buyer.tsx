@@ -874,7 +874,7 @@ function ItemPage({ id }: { id: string }) {
               .
             </p>
             <Button ghost onClick={() => go("/about")}>
-              Сведения о продавце и правила
+              О магазине и условиях покупки
             </Button>
           </section>
           {!floating && <ErrorBox error={actionError} />}
@@ -884,7 +884,7 @@ function ItemPage({ id }: { id: string }) {
               <small>Один экземпляр</small>
             </div>
             {purchaseButton}
-            <small>Добавление в корзину ещё не резервирует вещь</small>
+            <small>Вещь бронируется после оформления заявки</small>
           </div>
         </div>
       </div>
