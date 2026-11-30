@@ -4,6 +4,7 @@ import { tx } from "./db.js";
 import { AppError } from "./errors.js";
 import { encrypt, decrypt } from "./crypto.js";
 import type { Actor } from "./types.js";
+import type { EventContext } from "./telegram-messages.js";
 export type ItemRow = {
   id: string;
   sku: string;
@@ -283,18 +284,20 @@ export async function issue(
     [entityId, kind, message, orderId, itemId],
   );
   if (inserted.rowCount && kind !== "NOTIFICATION_FAILED")
-    await c.query("INSERT INTO outbox_events(entity_id,entity_version,event_type,recipient_id,message,payload) SELECT $1,1,'OWNER_ISSUE',id,$2,$3 FROM users WHERE role='OWNER' ON CONFLICT DO NOTHING", [inserted.rows[0].id, "Требует внимания: " + message, {orderId}]);
+    await c.query("INSERT INTO outbox_events(entity_id,entity_version,event_type,recipient_id,message,payload) SELECT $1,1,'OWNER_ISSUE',id,$2,$3 FROM users WHERE role='OWNER' ON CONFLICT DO NOTHING", [inserted.rows[0].id, "Требует внимания: " + message, { templateVersion: 1, orderId, kind }]);
 }
 export async function event(
   c: PoolClient,
   o: { id: string; user_id: string; version: number; number: string | number },
   type: string,
   message: string,
+  context: EventContext = {},
 ) {
   const text = `№${o.number}: ${message}`;
+  const { businessKey, ...payload } = context;
   const inserted = await c.query(
-    `INSERT INTO outbox_events(entity_id,entity_version,event_type,recipient_id,message) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id`,
-    [o.id, o.version, type, o.user_id, text],
+    `INSERT INTO outbox_events(entity_id,entity_version,event_type,recipient_id,message,payload,business_key,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING id`,
+    [o.id, o.version, type, o.user_id, text, { templateVersion: 1, orderId: o.id, orderNumber: o.number, ...payload }, businessKey ?? null],
   );
   if (inserted.rowCount)
     await c.query(

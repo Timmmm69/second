@@ -1,0 +1,99 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { launchPath, mainMiniAppUrl, resolveLaunch } from "../shared/telegram-launch.js";
+import { minskDeadline, telegramMessages } from "../server/telegram-messages.js";
+import { pickupReminderDue } from "../server/telegram-outbox.js";
+import { telegramDelivery } from "../server/jobs.js";
+import { config } from "../server/config.js";
+import { configureTelegram } from "../scripts/telegram.js";
+
+const id = "11111111-1111-4111-8111-111111111111";
+const origin = "https://luchok.invalid";
+const target = `tracking_${id}`;
+const path = `/orders/${id}?section=tracking`;
+const deadline = "2026-12-03T15:00:00Z";
+
+test("new launch targets override shell routes and are consumed once", () => {
+  assert.deepEqual(resolveLaunch(new URL(`${origin}/?launch=${target}#/catalog`)), { path, explicit: true });
+  assert.equal(resolveLaunch(new URL(`${origin}/#tgWebAppData=start_param%3D${target}`)).path, path);
+  assert.equal(resolveLaunch(new URL(`${origin}/#/orders/${id}?tgWebAppVersion=8.0`)).path, `/orders/${id}`);
+  assert.equal(resolveLaunch(new URL(`${origin}/#/orders`), `start_param=${target}`, true).path, "/orders");
+  assert.equal(resolveLaunch(new URL(`${origin}/?launch=https%3A%2F%2Fexample.org#/orders`)).path, "/catalog");
+  assert.equal(launchPath("staff_order_definitely-not-a-uuid"), null);
+  assert.equal(mainMiniAppUrl("@luchok_test_bot", target), `https://t.me/luchok_test_bot?startapp=${target}`);
+  assert.equal(mainMiniAppUrl("luchok_test_bot"), "https://t.me/luchok_test_bot?startapp");
+});
+
+test("buyer messages distinguish confirmed business facts and never interpolate free text", () => {
+  const messages = telegramMessages(origin, "@luchok_test_bot", "@LUCHOK_TEST_BOT");
+  const order = (type: string, variant?: string) =>
+    messages.order({ type, orderId: id, number: "124", method: "BELPOST", variant, deadline });
+  assert.match(order("READY")!.text, /Вещи готовы к выдаче/);
+  assert.match(order("SHIPMENT_ACCEPTED")!.text, /Белпочтой/);
+  assert.equal(order("SHIPMENT_REGISTERED"), null);
+  assert.equal(order("IN_TRANSIT"), null);
+  assert.match(order("CHANGE_PROPOSED", "missing")!.text, /Не все вещи найдены/);
+  assert.match(order("CHANGE_PROPOSED")!.text, /Предложены изменения/);
+  assert.equal(order("CANCELLED", "buyer_partial"), null);
+  assert.match(order("CANCELLED", "staff_partial")!.text, /Часть вещей убрана/);
+  assert.match(order("ORDER_EXPIRED", "checking")!.text, /Не успели проверить/);
+  assert.match(order("ORDER_EXPIRED", "proposal")!.text, /Срок ответа/);
+  assert.match(order("ORDER_EXPIRED", "pickup")!.text, /Срок брони/);
+  assert.equal(order("HANDED_OVER", "none"), null);
+  assert.match(order("HANDED_OVER", "accepted")!.text, /Вещи получены/);
+  assert.match(order("DELIVERED", "partial")!.text, /получена частично/);
+  assert.match(order("DELIVERED", "returning")!.text, /Посылка возвращается/);
+  assert.match(order("RETURN_RECEIVED", "inspected")!.text, /осмотрели/);
+  assert.match(order("RETURN_RECEIVED", "buyer")!.text, /рассмотрения вашего возврата/);
+  assert.equal(messages.order({ type: "ORDER_CREATED", orderId: id, number: "<b>4", method: "PICKUP" }), null);
+  assert.equal(messages.reply("WELCOME_FIRST").photo_file_id, undefined);
+  assert.match(messages.reply("SUPPORT").text, /Контакт магазина пока не указан/);
+  assert.match(telegramMessages(origin, "luchok_test_bot", "shop_contact").reply("SUPPORT").text, /укажите её номер/);
+  assert.equal(messages.ownerIssue("NOTIFICATION_FAILED"), null);
+});
+
+test("Minsk deadline and last-day window follow store hours and require two hours left", () => {
+  assert.equal(minskDeadline(deadline, new Date("2026-01-01")), "3 декабря, 18:00");
+  assert.equal(minskDeadline(deadline, new Date("2027-01-01")), "3 декабря 2026, 18:00");
+  assert.equal(minskDeadline("invalid"), null);
+  const calendar = { week: { "4": ["10:00", "21:30"] as [string, string] }, exceptions: {} };
+  const due = (at: string) => pickupReminderDue(new Date(deadline), new Date(at), calendar);
+  assert.equal(due("2026-12-03T06:59:59Z"), false);
+  assert.equal(due("2026-12-03T07:00:00Z"), true);
+  assert.equal(due("2026-12-03T13:00:00Z"), true);
+  assert.equal(due("2026-12-03T13:00:01Z"), false);
+});
+
+test("photo fallback occurs only after Telegram confirms rejection", async t => {
+  const oldToken = config.botToken;
+  const oldMode = config.botDeliveryMode;
+  config.botToken = "synthetic-token";
+  config.botDeliveryMode = "live";
+  t.after(() => { config.botToken = oldToken; config.botDeliveryMode = oldMode; });
+  const calls: string[] = [];
+  let uncertain = false;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const method = new URL(url).pathname.split("/").at(-1)!;
+    calls.push(method);
+    if (uncertain) throw new Error("timeout");
+    return method === "sendPhoto"
+      ? Response.json({ ok: false, error_code: 400 }, { status: 400 })
+      : Response.json({ ok: true, result: { message_id: 66 } });
+  });
+  const welcome = telegramMessages(origin, "luchok_test_bot").reply("WELCOME_FIRST", "test-file");
+  assert.deepEqual(await telegramDelivery("7", welcome), { ok: true, messageId: 66 });
+  assert.deepEqual(calls, ["sendPhoto", "sendMessage"]);
+  calls.length = 0;
+  uncertain = true;
+  assert.equal((await telegramDelivery("7", welcome)).error, "TELEGRAM_NETWORK");
+  assert.deepEqual(calls, ["sendPhoto"]);
+});
+
+test("configuration preview and unconfirmed apply make zero Telegram requests", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected request"); });
+  const log = t.mock.method(console, "log", () => {});
+  await configureTelegram([], { APP_ORIGIN: origin });
+  assert.match(log.mock.calls[0].arguments[0], /setMyCommands/);
+  await assert.rejects(configureTelegram(["--apply"], { APP_ORIGIN: origin }), /подтвердите точный домен/);
+  assert.equal(fetch.mock.callCount(), 0);
+});

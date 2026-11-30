@@ -5,65 +5,48 @@ import { tx } from "./db.js";
 import { config } from "./config.js";
 import { expireOrder, getSettings } from "./orders.js";
 import { lockItems, releaseClaims, issue, event } from "./inventory.js";
-import { localDate, hoursFor, atLocal } from "./calendar.js";
+import { localDate, atLocal } from "./calendar.js";
 import { decrypt } from "./crypto.js";
+import { outboxMessage, pickupReminderDue, type OutgoingEvent } from "./telegram-outbox.js";
+import type { TelegramMessage } from "./telegram-messages.js";
+
 export type DeliveryResult = {
   ok: boolean;
   status?: number;
   retryAfter?: number;
   error?: string;
+  messageId?: number;
 };
-export type Delivery = (
-  chatId: string,
-  message: string,
-  url: string,
-) => Promise<DeliveryResult>;
-export function notificationUrl(eventType: string, entityId: string) {
-  const route = eventType === "OWNER_ISSUE" ? "/staff/issues" :
-    ["OWNER_ORDER_REQUEST", "SHIPMENT_REQUEST"].includes(eventType) ? `/staff/orders/${entityId}` : `/orders/${entityId}`;
-  return `${config.origin.replace(/\/$/, "")}/#${route}`;
-}
-export async function telegramDelivery(
-  chatId: string,
-  message: string,
-  url: string,
-): Promise<DeliveryResult> {
+export type Delivery = (chatId: string, message: TelegramMessage) => Promise<DeliveryResult>;
+
+export async function telegramDelivery(chatId: string, message: TelegramMessage): Promise<DeliveryResult> {
   if (config.botDeliveryMode === "dry-run") return { ok: true };
-  if (!config.botToken)
-    return { ok: false, status: 403, error: "BOT_NOT_CONFIGURED" };
-  try {
-    const response = await fetch(
-      `https://api.telegram.org/bot${config.botToken}/sendMessage`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: message,
-          reply_markup: {
-            inline_keyboard: [
-              [{ text: "Открыть обращение", web_app: { url } }],
-            ],
-          },
-        }),
-        signal: AbortSignal.timeout(15000),
-      },
-    );
-    const body = (await response.json()) as any;
-    return body.ok
-      ? { ok: true }
-      : {
-          ok: false,
-          status: body.error_code ?? response.status,
-          retryAfter: body.parameters?.retry_after,
-          error:
-            body.error_code === 403
-              ? "BOT_BLOCKED"
-              : "TELEGRAM_" + (body.error_code ?? response.status),
-        };
-  } catch {
-    return { ok: false, error: "TELEGRAM_NETWORK" };
-  }
+  if (!config.botToken) return { ok: false, status: 400, error: "BOT_NOT_CONFIGURED" };
+  const { photo_file_id: photo, text, ...options } = message;
+  const send = async (image?: string): Promise<DeliveryResult> => {
+    try {
+      const response = await fetch(
+        `https://api.telegram.org/bot${config.botToken}/${image ? "sendPhoto" : "sendMessage"}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ chat_id: chatId, ...(image ? { photo: image, caption: text } : { text }), ...options }),
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+      const body = await response.json().catch(() => null);
+      if (response.ok && body?.ok) return { ok: true, messageId: body.result?.message_id };
+      const status = body?.error_code ?? response.status;
+      return {
+        ok: false, status, retryAfter: body?.parameters?.retry_after,
+        error: status === 403 ? "BOT_BLOCKED" : "TELEGRAM_" + status,
+      };
+    } catch {
+      return { ok: false, error: "TELEGRAM_NETWORK" };
+    }
+  };
+  const result = await send(photo);
+  return photo && result.status === 400 ? send() : result;
 }
 async function expireLeases(c: PoolClient) {
   const leases = (
@@ -133,6 +116,7 @@ async function processOrders(c: PoolClient) {
           o,
           "VERIFY_OVERDUE",
           "Проверка задерживается. Магазин получил напоминание",
+          { deadline: o.verify_by, businessKey: `verify-overdue:${o.id}:${o.verify_by.toISOString()}` },
         );
       }
     }
@@ -164,36 +148,25 @@ async function processOrders(c: PoolClient) {
           o.id,
         );
     }
-    if (
-      o.status === "READY_FOR_PICKUP" &&
-      o.pickup_deadline &&
-      localDate(at) === localDate(o.pickup_deadline)
-    ) {
-      const day = localDate(at),
-        hours = hoursFor(day, settings.calendar);
-      if (!hours) continue;
-      const earliest = atLocal(day, hours[0] < "09:00" ? "09:00" : hours[0]),
-        quiet = atLocal(day, "21:00");
-      if (at >= earliest && at < quiet && o.pickup_deadline > at) {
-        const type = "PICKUP_REMINDER_" + day;
-        const exists = (
-          await c.query(
-            "SELECT 1 FROM outbox_events WHERE entity_id=$1 AND event_type=$2",
-            [o.id, type],
-          )
-        ).rowCount;
-        if (!exists)
-          await event(
-            c,
-            o,
-            type,
-            "Сегодня последний день хранения. Заберите до " +
-              o.pickup_deadline.toLocaleTimeString("ru-RU", {
-                timeZone: "Europe/Minsk",
-                hour: "2-digit",
-                minute: "2-digit",
-              }),
-          );
+    if (o.status === "READY_FOR_PICKUP" && o.ready_at && o.pickup_deadline) {
+      const key = `pickup-reminder:${o.id}:${o.ready_at.toISOString()}`;
+      await c.query(
+        `UPDATE outbox_events SET state='SKIPPED',last_error='DEADLINE_CHANGED'
+         WHERE recipient_id=$1 AND business_key=$2 AND state='PENDING' AND payload->>'deadline'<>$3`,
+        [o.user_id, key, o.pickup_deadline.toISOString()],
+      );
+      if (pickupReminderDue(o.pickup_deadline, at, settings.calendar)) {
+        const exists = await c.query(
+          `SELECT 1 FROM outbox_events WHERE entity_id=$1 AND recipient_id=$2
+           AND event_type LIKE 'PICKUP\\_REMINDER\\_%' AND created_at >= $3
+           AND (state IN ('SENT','PROCESSING') OR state='PENDING' AND created_at >= $4) LIMIT 1`,
+          [o.id, o.user_id, o.ready_at, atLocal(localDate(at), "00:00")],
+        );
+        if (!exists.rowCount) await event(
+          c, o, "PICKUP_REMINDER_" + localDate(at),
+          "Сегодня последний день хранения. Срок указан в заявке.",
+          { deadline: o.pickup_deadline, businessKey: key },
+        );
       }
     }
     if (o.status === "IN_FULFILLMENT") {
@@ -369,133 +342,58 @@ async function scrubOperationContacts(
   }
 }
 import { encrypt as encryptResult } from "./crypto.js";
-export async function processOutbox(deliver: Delivery = telegramDelivery) {
-  for (let i = 0; i < 40; i++) {
-    const row = await tx(async (c) => {
-      const value = (
-        await c.query(
-          "SELECT e.*,u.telegram_id,u.allow_bot FROM outbox_events e JOIN users u ON u.id=e.recipient_id WHERE (e.state='PENDING' AND e.available_at<=clock_timestamp()) OR (e.state='PROCESSING' AND e.locked_until<=clock_timestamp()) ORDER BY e.available_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED",
-        )
-      ).rows[0];
+export async function processOutbox(deliver: Delivery = telegramDelivery, replyId?: string) {
+  for (let i = 0; i < (replyId ? 1 : 40); i++) {
+    const row = await tx(async c => {
+      const value = (await c.query<OutgoingEvent>(
+        `SELECT e.*,u.telegram_id,u.role AS recipient_role,u.allow_bot,u.bot_channel,u.bot_channel_update_id
+         FROM outbox_events e JOIN users u ON u.id=e.recipient_id
+         WHERE ($1::uuid IS NULL OR e.id=$1) AND
+           ((e.state='PENDING' AND e.available_at<=clock_timestamp()) OR
+            (e.state='PROCESSING' AND e.locked_until<=clock_timestamp()))
+         ORDER BY e.available_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`,
+        [replyId ?? null],
+      )).rows[0];
       if (!value) return null;
-      if (value.event_type === "READY") {
-        const order = (
-          await c.query(
-            "SELECT status,pickup_deadline,version FROM orders WHERE id=$1",
-            [value.entity_id],
-          )
-        ).rows[0];
-        const at = (await c.query("SELECT clock_timestamp() AS at")).rows[0]
-          .at as Date;
-        if (
-          !order ||
-          order.status !== "READY_FOR_PICKUP" ||
-          order.pickup_deadline <= at ||
-          order.version !== value.entity_version
-        ) {
-          await c.query(
-            "UPDATE outbox_events SET state='SKIPPED',last_error='STALE_INVITATION' WHERE id=$1",
-            [value.id],
-          );
-          return { skip: true };
-        }
-      }
-      if (value.event_type.startsWith("PICKUP_REMINDER_")) {
-        const o = (
-          await c.query(
-            "SELECT status,pickup_deadline FROM orders WHERE id=$1",
-            [value.entity_id],
-          )
-        ).rows[0];
-        const at = (await c.query("SELECT clock_timestamp() AS at")).rows[0]
-          .at as Date;
-        const day = localDate(at),
-          time = at.toLocaleTimeString("sv-SE", {
-            timeZone: "Europe/Minsk",
-            hour: "2-digit",
-            minute: "2-digit",
-          });
-        if (
-          !o ||
-          o.status !== "READY_FOR_PICKUP" ||
-          o.pickup_deadline <= at ||
-          localDate(o.pickup_deadline) !== day ||
-          time < "09:00" ||
-          time >= "21:00"
-        ) {
-          await c.query(
-            "UPDATE outbox_events SET state='SKIPPED',last_error='STALE_REMINDER' WHERE id=$1",
-            [value.id],
-          );
-          return { skip: true };
-        }
-      }
-      if (!value.allow_bot) {
+      const outgoing = await outboxMessage(c, value);
+      if (!outgoing.message) {
         await c.query(
-          "UPDATE outbox_events SET state='SKIPPED',last_error='CONTACT_PERMISSION_MISSING' WHERE id=$1",
-          [value.id],
+          "UPDATE outbox_events SET state='SKIPPED',last_error=$2,locked_until=NULL WHERE id=$1",
+          [value.id, outgoing.reason],
         );
-        return { skip: true };
+        return { skip: true } as const;
       }
-      await c.query(
-        "UPDATE outbox_events SET state='PROCESSING',locked_until=clock_timestamp()+interval '2 minutes' WHERE id=$1",
+      const locked = (await c.query<{ locked_until: string }>(
+        "UPDATE outbox_events SET state='PROCESSING',locked_until=clock_timestamp()+interval '2 minutes' WHERE id=$1 RETURNING locked_until::text",
         [value.id],
-      );
-      return value;
+      )).rows[0];
+      return { ...value, ...outgoing, message: outgoing.message, lockedUntil: locked.locked_until, skip: false } as const;
     });
     if (!row) break;
     if (row.skip) continue;
-    const result = await deliver(
-      String(row.telegram_id),
-      row.message,
-      notificationUrl(row.event_type, row.entity_id),
-    );
-    await tx(async (c) => {
-      const current = (
-        await c.query("SELECT * FROM outbox_events WHERE id=$1 FOR UPDATE", [
-          row.id,
-        ])
-      ).rows[0];
-      if (current.state !== "PROCESSING") return;
-      const attempts = current.attempts + 1;
-      await c.query(
-        "INSERT INTO delivery_attempts(event_id,result) VALUES($1,$2)",
-        [
-          row.id,
-          result.ok
-            ? "OK"
-            : String(result.error ?? result.status ?? "NETWORK_ERROR"),
-        ],
+    const result = await deliver(String(row.telegram_id), row.message).catch((): DeliveryResult =>
+      ({ ok: false, error: "TELEGRAM_NETWORK" }));
+    await tx(async c => {
+      const attempts = row.attempts + 1;
+      const permanent = result.status === 403 || result.status === 400 || attempts >= 20;
+      const minutes = [1, 5, 15, 60][Math.min(attempts - 1, 3)];
+      const delay = Math.max(result.retryAfter ?? 0, minutes * 60);
+      const update = await c.query(
+        `UPDATE outbox_events SET state=$3,attempts=$4,available_at=clock_timestamp()+$5*interval '1 second',
+           locked_until=NULL,last_error=$6,sent_at=CASE WHEN $3='SENT' THEN now() ELSE sent_at END,
+           telegram_message_id=$7 WHERE id=$1 AND state='PROCESSING' AND locked_until=$2::timestamptz`,
+        [row.id, row.lockedUntil, result.ok ? "SENT" : permanent ? "FAILED" : "PENDING", attempts, delay,
+          result.ok ? null : result.error ?? "TELEGRAM_ERROR", result.messageId ?? null],
       );
-      if (result.ok) {
-        await c.query(
-          "UPDATE outbox_events SET state='SENT',attempts=$2,sent_at=now(),locked_until=NULL,last_error=NULL WHERE id=$1",
-          [row.id, attempts],
-        );
-        return;
-      }
-      const permanent =
-        result.status === 403 || result.status === 400 || attempts >= 20;
-      const minutes = [1, 5, 15, 60][Math.min(attempts - 1, 3)],
-        retrySeconds = Math.max(result.retryAfter ?? 0, minutes * 60);
-      await c.query(
-        "UPDATE outbox_events SET state=$2,attempts=$3,available_at=clock_timestamp()+$4*interval '1 second',locked_until=NULL,last_error=$5 WHERE id=$1",
-        [
-          row.id,
-          permanent ? "FAILED" : "PENDING",
-          attempts,
-          retrySeconds,
-          result.error ?? "TELEGRAM_ERROR",
-        ],
+      if (!update.rowCount) return;
+      await c.query("INSERT INTO delivery_attempts(event_id,result) VALUES($1,$2)",
+        [row.id, result.ok ? "OK" : String(result.error ?? result.status ?? "NETWORK_ERROR")]);
+      if (!result.ok && result.status === 403) await c.query(
+        "UPDATE users SET bot_channel='blocked' WHERE id=$1 AND bot_channel_update_id IS NOT DISTINCT FROM $2::bigint",
+        [row.recipient_id, row.bot_channel_update_id],
       );
-      if (permanent)
-        await issue(
-          c,
-          row.id,
-          "NOTIFICATION_FAILED",
-          "Служебное сообщение не доставлено. Проверьте канал связи",
-          row.entity_id,
-        );
+      if (!result.ok && permanent && (result.status !== 403 || row.recipient_role === "OWNER"))
+        await issue(c, row.id, "NOTIFICATION_FAILED", "Служебное сообщение не доставлено. Проверьте канал связи", row.orderId);
     });
   }
 }

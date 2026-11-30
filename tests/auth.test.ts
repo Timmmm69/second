@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { validateInitData, totp, verifyTotp } from "../server/auth.js";
-import { notificationUrl } from "../server/jobs.js";
+import { telegramMessages } from "../server/telegram-messages.js";
+import { resolveLaunch } from "../shared/telegram-launch.js";
 import { loadConfig } from "../server/config.js";
 const token = "123:local-test-secret",
   now = Date.now();
@@ -64,8 +65,13 @@ test("TOTP RFC6238 vector and window", () => {
 
 test("notification links match buyer, staff order and problems routes",()=>{
   const id="11111111-1111-4111-8111-111111111111";
-  assert.equal(new URL(notificationUrl("ORDER_CREATED",id)).hash,`#/orders/${id}`);
-  for(const type of ["SHIPMENT_REQUEST","OWNER_ORDER_REQUEST"])
-    assert.equal(new URL(notificationUrl(type,id)).hash,`#/staff/orders/${id}`);
-  assert.equal(new URL(notificationUrl("OWNER_ISSUE",id)).hash,"#/staff/issues");
+  const messages = telegramMessages("https://luchok.invalid", "luchok_test_bot");
+  const route = (message: ReturnType<typeof messages.order>) => {
+    const button = message?.reply_markup.inline_keyboard[0][0];
+    assert(button && "web_app" in button);
+    return resolveLaunch(new URL(button.web_app.url)).path;
+  };
+  assert.equal(route(messages.order({type:"ORDER_CREATED",orderId:id,number:"124",method:"PICKUP"})), `/orders/${id}`);
+  assert.equal(route(messages.ownerOrder(id,"124",2,"PICKUP")), `/staff/orders/${id}`);
+  assert.equal(route(messages.ownerIssue("VERIFY_OVERDUE")), "/staff/issues");
 });

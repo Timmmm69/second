@@ -541,7 +541,7 @@ export async function confirmOrder(actor: Actor, key: unknown, raw: unknown) {
       method: body.method,
       itemIds,
     });
-    await event(c, o, "ORDER_CREATED", "Получили вашу заявку. Проверяем наличие вещей");
+    await event(c, o, "ORDER_CREATED", "Получили вашу заявку. Проверяем наличие вещей.", { businessKey: `created:${id}` });
     const owners = (await c.query("SELECT id FROM users WHERE role='OWNER'")).rows;
     for (const owner of owners)
       await c.query(
@@ -652,6 +652,7 @@ export async function expireOrder(c: PoolClient, o: OrderRow, at?: Date) {
     o,
     "ORDER_EXPIRED",
     "Срок обращения истёк. Санкций за неявку нет",
+    { variant: proposalExpired ? "proposal" : pickupExpired ? "pickup" : "checking", businessKey: `expired:${o.id}` },
   );
   await audit(c, null, "orders.expire", "order", o.id);
   return true;
@@ -721,6 +722,7 @@ export async function reflowCalendar(
       o,
       "CALENDAR_CHANGED",
       `Из-за закрытия магазина срок ${label} перенесён до ${deadline.toLocaleString("ru-RU", { timeZone: "Europe/Minsk" })}`,
+      { variant: o.status === "CHECKING" ? "checking" : o.status === "READY_FOR_PICKUP" ? "pickup" : "dispatch", deadline },
     );
   }
 }
@@ -770,6 +772,7 @@ export async function markReady(c: PoolClient, o: OrderRow, actorId: string) {
       "READY",
       "Можно забирать. Храним до " +
         deadline.toLocaleString("ru-RU", { timeZone: "Europe/Minsk" }),
+      { deadline },
     );
   } else {
     const deadline = dispatchDeadline(at, settings.calendar);
@@ -789,6 +792,7 @@ async function cancelDirect(
   lines: any[],
   actorId: string,
   createInspectionIssues = true,
+  actorKind: "buyer" | "staff" = "staff",
 ) {
   await releaseLines(c, o, lines, "Отмена обращения", "CANCELLED", createInspectionIssues);
   const rest = (await orderLines(c, o.id)).filter(
@@ -814,6 +818,7 @@ async function cancelDirect(
     o,
     "CANCELLED",
     rest.length ? "Состав обращения изменён" : "Обращение отменено",
+    rest.length ? { variant: `${actorKind}_partial` } : { variant: "full", businessKey: `cancelled:${o.id}` },
   );
 }
 async function shipmentOrder(c: PoolClient, id: string, actor: Actor) {
@@ -1012,6 +1017,7 @@ export async function registerOrders(app: FastifyInstance) {
           o.status,
         )
       ) {
+        const requestedAt = (await now(c)).toISOString();
         await c.query(
           "UPDATE orders SET cancel_requested=$2,exception=true WHERE id=$1",
           [
@@ -1019,7 +1025,7 @@ export async function registerOrders(app: FastifyInstance) {
             JSON.stringify({
               type: "CANCEL",
               lineIds: selected.map((l) => l.id),
-              requestedAt: (await now(c)).toISOString(),
+              requestedAt,
             }),
           ],
         );
@@ -1036,8 +1042,9 @@ export async function registerOrders(app: FastifyInstance) {
           o,
           "CANCEL_REQUESTED",
           "Запрос отмены передан сотруднику; вещи пока закреплены",
+          { eventInstance: requestedAt },
         );
-      } else await cancelDirect(c, o, selected, actor(r).id);
+      } else await cancelDirect(c, o, selected, actor(r).id, true, "buyer");
       return readOrder(c, o.id, actor(r));
     });
   });
@@ -1128,7 +1135,7 @@ export async function registerOrders(app: FastifyInstance) {
       const lines = (await orderLines(c, o.id)).filter(
         (l) => l.outcome === "RESERVED",
       );
-      if (!body.accept) await cancelDirect(c, o, lines, actor(r).id);
+      if (!body.accept) await cancelDirect(c, o, lines, actor(r).id, true, "buyer");
       else {
         const kept = lines.filter((l) => o.proposal.lineIds.includes(l.id)),
           removed = lines.filter((l) => !o.proposal.lineIds.includes(l.id));
@@ -1270,6 +1277,7 @@ export async function registerOrders(app: FastifyInstance) {
         lineIds: ids,
         message: z.string().trim().min(3).max(1000),
         respondBy: z.string().datetime(),
+        reason: z.enum(["missing", "other"]).optional(),
       })
       .parse(r.body);
     return command(r, "orders.propose:" + id(r), body, async (c) => {
@@ -1341,6 +1349,7 @@ export async function registerOrders(app: FastifyInstance) {
         o,
         "CHANGE_PROPOSED",
         "Магазин предложил изменение состава или условий. Откройте обращение",
+        { deadline: body.respondBy, variant: body.reason === "missing" && missing.length > 0 ? "missing" : "other" },
       );
       await audit(c, actor(r).id, "orders.propose", "order", o.id, {
         lineIds: body.lineIds,
@@ -1409,6 +1418,7 @@ export async function registerOrders(app: FastifyInstance) {
           body.approve
             ? "Запрошенное изменение принято"
             : "Изменение не принято. Свяжитесь с магазином",
+          { variant: body.approve ? "approved" : o.cancel_requested.type === "CANCEL" ? "cancel_denied" : "denied" },
         );
       }
       await c.query(
@@ -1593,6 +1603,7 @@ export async function registerOrders(app: FastifyInstance) {
         o,
         "HANDED_OVER",
         `Выдано ${accepted.length}, отказ от ${refused.length}`,
+        { variant: accepted.length ? "accepted" : "none", businessKey: `handover:${o.id}` },
       );
       await audit(c, actor(r).id, "handover.complete", "order", o.id, {
         acceptedLineIds: body.acceptedLineIds,
@@ -1816,6 +1827,7 @@ export async function registerOrders(app: FastifyInstance) {
         o,
         "SHIPMENT_ACCEPTED",
         "Посылка сдана перевозчику. Трек доступен в обращении",
+        { shipmentId: s.id, businessKey: `accepted:${s.id}:${s.version + 1}` },
       );
       await audit(c, actor(r).id, "shipment.acceptance", "shipment", s.id);
       return readOrder(c, o.id, actor(r));
@@ -1854,7 +1866,9 @@ export async function registerOrders(app: FastifyInstance) {
         [s.id, next, body.source, { correction: true, previousStatus: s.status, mode: body.mode }],
       );
       if (accepted) await c.query(
-        "UPDATE outbox_events SET state='SKIPPED',last_error='ACCEPTANCE_CORRECTED' WHERE entity_id=$1 AND event_type='SHIPMENT_ACCEPTED' AND state='PENDING'",
+        `UPDATE outbox_events SET state='SKIPPED',
+         last_error=CASE WHEN last_error='TELEGRAM_NETWORK' THEN 'ACCEPTANCE_UNCERTAIN' ELSE 'ACCEPTANCE_CORRECTED' END
+         WHERE entity_id=$1 AND event_type='SHIPMENT_ACCEPTED' AND state='PENDING'`,
         [o.id],
       );
       await c.query(
@@ -1865,7 +1879,7 @@ export async function registerOrders(app: FastifyInstance) {
         await setPhysical(c, lines.map(l => l.item_id), "PACKED", actor(r).id, body.source);
         await bump(c, o, "DISPATCH_READY");
         await setReservation(c, o, "ACTIVE");
-        await event(c, o, "SHIPMENT_CORRECTED", "Уточнение: посылка оформлена, но ещё не передана почте");
+        await event(c, o, "SHIPMENT_CORRECTED", "Уточнение: посылка оформлена, но ещё не передана почте", { shipmentId: s.id });
       } else {
         await cancelDirect(c, o, lines, actor(r).id, !body.restoreToSale);
         await c.query(
@@ -1952,6 +1966,7 @@ export async function registerOrders(app: FastifyInstance) {
         o,
         "RETURN_REQUESTED",
         "Запрошен возврат посылки. Вещи ещё у перевозчика",
+        { shipmentId: s.id, businessKey: `return-requested:${s.id}` },
       );
       await audit(c, actor(r).id, "shipment.return-request", "shipment", s.id);
       return readOrder(c, o.id, actor(r));
@@ -2087,6 +2102,7 @@ export async function registerOrders(app: FastifyInstance) {
           o,
           "DELIVERED",
           `Вручено ${delivered.length} вещей${returning.length ? ", часть возвращается" : ""}`,
+          { variant: delivered.length ? returning.length ? "partial" : "received" : "returning", shipmentId: s.id, businessKey: `delivered:${s.id}` },
         );
       } else if (body.status === "RETURN_IN_TRANSIT") {
         await setPhysical(
@@ -2103,6 +2119,7 @@ export async function registerOrders(app: FastifyInstance) {
           o,
           "RETURN_IN_TRANSIT",
           "Посылка возвращается в магазин",
+          { shipmentId: s.id, businessKey: `return-in-transit:${s.id}` },
         );
       } else if (body.status === "RETURN_RECEIVED") {
         if (body.confirmedReceipt)
@@ -2148,6 +2165,7 @@ export async function registerOrders(app: FastifyInstance) {
           o,
           "RETURN_RECEIVED",
           body.restoreToSale ? "Возврат получен магазином и осмотрен" : "Возврат получен магазином. Вещи проходят осмотр",
+          { variant: body.restoreToSale ? "inspected" : "carrier", shipmentId: s.id, returnId: rid, businessKey: `return-received:${rid}` },
         );
       } else if (body.status === "LOST_OR_DAMAGED") {
         await c.query("UPDATE orders SET exception=true WHERE id=$1", [o.id]);
@@ -2164,6 +2182,7 @@ export async function registerOrders(app: FastifyInstance) {
           o,
           "CARRIER_PROBLEM",
           "Возникла проблема у перевозчика. Магазин уточняет результат",
+          { shipmentId: s.id, businessKey: `carrier-problem:${s.id}` },
         );
       } else {
         await bump(c, o);
@@ -2174,6 +2193,7 @@ export async function registerOrders(app: FastifyInstance) {
           body.status === "AT_OFFICE"
             ? "Посылка в отделении. Срок уточните у перевозчика"
             : "Посылка в пути",
+          { shipmentId: s.id, ...(body.status === "AT_OFFICE" ? { businessKey: `at-office:${s.id}` } : {}) },
         );
       }
       await c.query(
@@ -2247,6 +2267,7 @@ export async function registerOrders(app: FastifyInstance) {
         o,
         "RETURN_OPENED",
         "Обращение о возврате зарегистрировано магазином",
+        { returnId: rid, businessKey: `return-opened:${rid}` },
       );
       return {
         id: rid,
@@ -2355,6 +2376,7 @@ export async function registerOrders(app: FastifyInstance) {
         o,
         "RETURN_RECEIVED",
         "Магазин принял вещи для рассмотрения возврата",
+        { variant: "buyer", returnId: ret.id, businessKey: `return-received:${ret.id}` },
       );
       await audit(c, actor(r).id, "return.receive", "return", ret.id);
       return {
@@ -2448,6 +2470,7 @@ export async function registerOrders(app: FastifyInstance) {
         o,
         "RETURN_RESOLVED",
         "Решение по возврату принято. Подробности сообщит магазин",
+        { returnId: ret.id, businessKey: `return-resolved:${ret.id}` },
       );
       await audit(c, actor(r).id, "return.resolve", "return", ret.id, {
         suitable: body.suitable, restoreToSale: !!body.restoreToSale,

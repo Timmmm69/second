@@ -4,7 +4,10 @@ import { z } from "zod";
 import { pool, tx } from "./db.js";
 import { config } from "./config.js";
 import { assert, AppError } from "./errors.js";
-import { digest, encrypt, decrypt } from "./crypto.js";
+import { digest, decrypt } from "./crypto.js";
+import { processOutbox } from "./jobs.js";
+import { acceptTelegramUpdate, telegramUpdate } from "./telegram-webhook.js";
+import { telegramUsername } from "../shared/telegram-launch.js";
 import type { Actor } from "./types.js";
 export function validateInitData(
   raw: string,
@@ -225,12 +228,15 @@ export async function registerAuth(app: FastifyInstance) {
         }
         const row = (
           await c.query(
-            "INSERT INTO users(telegram_id,display_name,username,allow_bot,telegram_verified_at) VALUES($1,$2,$3,$4,clock_timestamp()) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,updated_at=now(),telegram_verified_at=clock_timestamp() RETURNING *",
+            `INSERT INTO users(telegram_id,display_name,username,bot_channel,telegram_verified_at)
+             VALUES($1,$2,$3,$4,clock_timestamp()) ON CONFLICT(telegram_id) DO UPDATE
+             SET username=excluded.username,display_name=excluded.display_name,updated_at=now(),telegram_verified_at=clock_timestamp(),
+             bot_channel=CASE WHEN users.bot_channel='unknown' THEN excluded.bot_channel ELSE users.bot_channel END RETURNING *`,
             [
               u.id,
               [u.first_name, u.last_name].filter(Boolean).join(" "),
               u.username ?? null,
-              !!u.allows_write_to_pm,
+              u.allows_write_to_pm ? "available" : "unknown",
             ],
           )
         ).rows[0];
@@ -313,12 +319,40 @@ export async function registerAuth(app: FastifyInstance) {
       return { ok: true };
     });
   });
+  app.get("/me/contact-preference", async (req) => {
+    const row = (await pool.query(
+      `SELECT u.allow_bot,u.bot_channel,u.bot_preference_at,
+        (SELECT o.id FROM orders o WHERE o.user_id=u.id ORDER BY o.created_at,o.id LIMIT 1) AS first_order_id
+       FROM users u WHERE u.id=$1`, [req.actor.id],
+    )).rows[0];
+    return {
+      allowBot: row.allow_bot,
+      channel: row.bot_channel,
+      decided: Boolean(row.bot_preference_at),
+      firstOrderId: row.first_order_id,
+      botUsername: telegramUsername(config.botUsername),
+    };
+  });
   app.patch("/me/contact-preference", async (req) => {
-    const b = z.object({ allowBot: z.boolean() }).parse(req.body);
-    await pool.query("UPDATE users SET allow_bot=$2 WHERE id=$1", [
-      req.actor.id,
-      b.allowBot,
-    ]);
+    const body = z.object({ allowBot: z.boolean().optional(), dismiss: z.literal(true).optional() })
+      .refine(value => (value.allowBot !== undefined) !== Boolean(value.dismiss)).parse(req.body);
+    await tx(async c => {
+      const row = (await c.query("SELECT allow_bot,bot_channel FROM users WHERE id=$1 FOR UPDATE", [req.actor.id])).rows[0];
+      if (body.allowBot) assert(
+        row.bot_channel === "available",
+        409, row.bot_channel === "blocked" ? "BOT_BLOCKED" : "BOT_ACCESS_PENDING",
+        "Telegram пока не подтвердил доступ к сообщениям",
+      );
+      await c.query(
+        "UPDATE users SET allow_bot=coalesce($2,allow_bot),bot_preference_at=coalesce(bot_preference_at,clock_timestamp()) WHERE id=$1",
+        [req.actor.id, body.allowBot ?? null],
+      );
+      if (body.allowBot === false) await c.query(
+        `UPDATE outbox_events SET state='SKIPPED',last_error='CONTACT_PERMISSION_MISSING'
+         WHERE recipient_id=$1 AND state='PENDING' AND left(event_type,10)<>'BOT_REPLY_'`,
+        [req.actor.id],
+      );
+    });
     return { ok: true };
   });
   app.get("/me/contact", async (req) => {
@@ -335,47 +369,18 @@ export async function registerAuth(app: FastifyInstance) {
     return row;
   });
   app.post("/telegram/webhook", async (req) => {
-    const received = String(
-      req.headers["x-telegram-bot-api-secret-token"] ?? "",
-    );
+    const received = Buffer.from(String(req.headers["x-telegram-bot-api-secret-token"] ?? ""));
+    const secret = Buffer.from(config.webhookSecret);
     assert(
-      config.webhookSecret &&
-        received.length === config.webhookSecret.length &&
-        timingSafeEqual(
-          Buffer.from(received),
-          Buffer.from(config.webhookSecret),
-        ),
+      secret.length > 0 && received.length === secret.length && timingSafeEqual(received, secret),
       403,
       "WEBHOOK_SECRET",
       "Доступ запрещён",
     );
-    const body = z
-      .object({ update_id: z.number().int(), message: z.any().optional() })
-      .parse(req.body);
-    await tx(async (c) => {
-      const inserted = await c.query(
-        "INSERT INTO telegram_updates(update_id) VALUES($1) ON CONFLICT DO NOTHING RETURNING update_id",
-        [body.update_id],
-      );
-      if (!inserted.rowCount) return;
-      const m = body.message;
-      if (
-        m?.chat?.type === "private" &&
-        m.contact &&
-        m.from?.id === m.contact.user_id
-      ) {
-        const u = (
-          await c.query("SELECT id FROM users WHERE telegram_id=$1", [
-            m.from.id,
-          ])
-        ).rows[0];
-        if (u) {
-          await c.query(
-            "UPDATE users SET contact_phone_enc=$2,contact_phone_at=clock_timestamp() WHERE id=$1",
-            [u.id, encrypt(m.contact.phone_number)],
-          );
-        }
-      }
+    const body = telegramUpdate.parse(req.body);
+    const replyId = await tx(c => acceptTelegramUpdate(c, body));
+    if (replyId && config.botDeliveryMode === "live") void processOutbox(undefined, replyId).catch(() => {
+      req.log.warn({ event: "bot_reply_wakeup_failed" }, "Bot reply will be retried by the worker");
     });
     return { ok: true };
   });

@@ -725,7 +725,7 @@ test("T27 returned parcel remains unavailable through physical reception", async
     "INSPECTION",
   );
 });
-test("T30 outbox respects 429 Retry-After and 403 creates visible issue", async () => {
+test("T30 outbox respects Retry-After, records blocked buyers and diagnoses owner failures", async () => {
   await pool.query(
     "UPDATE outbox_events SET state='SKIPPED' WHERE state IN ('PENDING','PROCESSING')",
   );
@@ -738,14 +738,14 @@ test("T30 outbox respects 429 Retry-After and 403 creates visible issue", async 
   }));
   let e = (
     await pool.query(
-      "SELECT * FROM outbox_events WHERE entity_id=$1 ORDER BY created_at LIMIT 1",
+      "SELECT * FROM outbox_events WHERE entity_id=$1 AND event_type='ORDER_CREATED'",
       [o.id],
     )
   ).rows[0];
   assert.equal(e.state, "PENDING");
   assert(e.available_at.getTime() - Date.now() > 290000);
-  await pool.query("UPDATE outbox_events SET available_at=now() WHERE id=$1", [
-    e.id,
+  await pool.query("UPDATE outbox_events SET available_at=now() WHERE entity_id=$1", [
+    o.id,
   ]);
   await processOutbox(async () => ({
     ok: false,
@@ -758,12 +758,14 @@ test("T30 outbox respects 429 Retry-After and 403 creates visible issue", async 
   assert.equal(
     (
       await pool.query(
-        "SELECT count(*)::int AS n FROM operation_issues WHERE entity_id=$1 AND kind='NOTIFICATION_FAILED'",
-        [e.id],
+        "SELECT count(*)::int AS n FROM operation_issues WHERE order_id=$1 AND kind='NOTIFICATION_FAILED'",
+        [o.id],
       )
     ).rows[0].n,
     1,
   );
+  assert.equal((await pool.query("SELECT bot_channel FROM users WHERE id=$1", [buyer.id])).rows[0].bot_channel, "blocked");
+  await pool.query("UPDATE users SET bot_channel='unknown' WHERE id=ANY($1::uuid[])", [[buyer.id, owner.id]]);
   assert.equal(
     (await pool.query("SELECT status FROM orders WHERE id=$1", [o.id])).rows[0]
       .status,
@@ -947,7 +949,7 @@ test("T31 delayed outbox skips stale pickup reminders after expiry", async () =>
   let staleDelivered = false;
   await tick({
     deliver: async (_chat, message) => {
-      if (message === "Заберите сегодня") staleDelivered = true;
+      if (message.text.includes("Напоминание о брони")) staleDelivered = true;
       return { ok: true };
     },
   });
@@ -1157,7 +1159,7 @@ test("T31 queued readiness invitation is skipped when expiry occurred during wor
   let invalidInvitation = false;
   await tick({
     deliver: async (_chat, message) => {
-      if (message.includes("Можно забирать")) invalidInvitation = true;
+      if (message.text.includes("Вещи готовы к выдаче")) invalidInvitation = true;
       return { ok: true };
     },
   });

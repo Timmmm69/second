@@ -54,6 +54,8 @@ export function loadConfig(env = process.env) {
     databasePoolMax,
     origin: env.APP_ORIGIN ?? "http://localhost:5173",
     botToken: env.BOT_TOKEN ?? "",
+    botUsername: env.BOT_USERNAME ?? "",
+    botWelcomePhoto: env.BOT_WELCOME_PHOTO_FILE_ID ?? "",
     webhookSecret: env.WEBHOOK_SECRET ?? "",
     dataKey: key,
     mediaDir: path.resolve(env.MEDIA_DIR ?? "var/media"),

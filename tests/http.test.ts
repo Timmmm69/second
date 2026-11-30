@@ -13,6 +13,7 @@ import { config } from "../server/config.js";
 import { digest } from "../server/crypto.js";
 import { sweepOrphanMedia } from "../server/media-maintenance.js";
 import { processPhoto } from "../server/media.js";
+import { processOutbox } from "../server/jobs.js";
 let app: Awaited<ReturnType<typeof buildApp>>,
   owner: string,
   buyer: string,
@@ -537,7 +538,7 @@ test("B07/B10 server draft encryption, selection persistence, phone request webh
   const update = {
     update_id: 12333,
     message: {
-      chat: { type: "private" },
+      chat: { type: "private", id: 990000001 },
       from: { id: 990000001 },
       contact: { user_id: 990000001, phone_number: "+375291111111" },
     },
@@ -569,6 +570,90 @@ test("B07/B10 server draft encryption, selection persistence, phone request webh
     ).json().phone,
     "+375291111111",
   );
+});
+test("Telegram replies are transactional, private and independent of opt-in", async () => {
+  const telegramId = 9_900_000_000 + randomBytes(4).readUInt32BE();
+  const start = telegramId * 10;
+  config.webhookSecret = "local-test-secret";
+  config.botUsername = "luchok_test_bot";
+  const push = (update_id: number, text: string, type = "private") => app.inject({
+    method: "POST", url: "/api/telegram/webhook",
+    remoteAddress: "192.0.2.10",
+    headers: { "x-telegram-bot-api-secret-token": config.webhookSecret },
+    payload: { update_id, message: { chat: { type, id: telegramId }, from: { id: telegramId }, text } },
+  });
+  const initial = await Promise.all([push(start, "/start@luchok_test_bot"), push(start, "/start@luchok_test_bot")]);
+  for (const response of initial) assert.equal(response.statusCode, 200, response.body);
+  for (const [offset, text, type] of [
+    [1, "/start", "private"], [2, "Личное сообщение", "private"],
+    [3, "Другой текст", "private"], [4, "/help", "group"],
+    [5, "/orders", "private"], [6, "/help@foreign_bot", "private"],
+  ] as const) assert.equal((await push(start + offset, text, type)).statusCode, 200);
+  const user = (await pool.query("SELECT * FROM users WHERE telegram_id=$1", [telegramId])).rows[0];
+  assert.equal(user.allow_bot, false);
+  assert.equal(user.role, "BUYER");
+  assert.equal(user.telegram_verified_at, null);
+  assert.equal(user.bot_channel, "available");
+  const replies = (await pool.query(
+    "SELECT id,event_type,message FROM outbox_events WHERE recipient_id=$1 ORDER BY event_type", [user.id],
+  )).rows;
+  assert.deepEqual(replies.map(r => r.event_type), ["BOT_REPLY_AUTO", "BOT_REPLY_ORDERS", "BOT_REPLY_WELCOME_FIRST"]);
+  assert(replies.every(r => r.message === ""));
+  let sends = 0;
+  const deliver = async (chatId: string, message: { text: string }) => {
+    sends++;
+    assert.equal(chatId, String(telegramId));
+    assert.match(message.text, /Добро пожаловать/);
+    return { ok: true, messageId: 723 };
+  };
+  const welcome = replies[2].id;
+  await Promise.all([processOutbox(deliver, welcome), processOutbox(deliver, welcome)]);
+  assert.equal(sends, 1);
+  const sent = (await pool.query("SELECT state,telegram_message_id FROM outbox_events WHERE id=$1", [welcome])).rows[0];
+  assert.deepEqual(sent, { state: "SENT", telegram_message_id: "723" });
+  await pool.query("UPDATE users SET bot_last_start_at=now()-interval '11 seconds' WHERE id=$1", [user.id]);
+  assert.equal((await push(start + 7, "/start")).statusCode, 200);
+  assert.equal((await pool.query(
+    "SELECT count(*)::int AS count FROM outbox_events WHERE recipient_id=$1 AND event_type='BOT_REPLY_WELCOME_RETURN'", [user.id],
+  )).rows[0].count, 1);
+});
+test("Telegram confirms channel availability before opt-in and blocking preserves preference", async t => {
+  const oldToken = config.botToken;
+  config.botToken = "99008888:synthetic-test";
+  t.after(() => { config.botToken = oldToken; });
+  const telegramId = 990000001;
+  const start = 9_000_000_000 + randomBytes(4).readUInt32BE();
+  await pool.query(
+    "UPDATE users SET allow_bot=false,bot_channel='unknown',bot_channel_update_id=NULL,bot_preference_at=NULL WHERE id=$1",
+    [buyerId],
+  );
+  const remoteAddress = "192.0.2.11";
+  const preference = () => app.inject({ url: "/api/me/contact-preference", remoteAddress, headers: { cookie: buyer } });
+  const choose = (allowBot: boolean) => app.inject({
+    method: "PATCH", url: "/api/me/contact-preference", remoteAddress, headers: headers(buyer), payload: { allowBot },
+  });
+  const push = (payload: unknown) => app.inject({
+    method: "POST", url: "/api/telegram/webhook", remoteAddress,
+    headers: { "x-telegram-bot-api-secret-token": config.webhookSecret }, payload: payload as object,
+  });
+  assert.equal((await choose(true)).json().code, "BOT_ACCESS_PENDING");
+  const chat = { id: telegramId, type: "private" };
+  const from = { id: telegramId };
+  assert.equal((await push({
+    update_id: start, message: { chat, from, write_access_allowed: {} },
+  })).statusCode, 200);
+  assert.equal((await preference()).json().allowBot, false);
+  assert.equal((await choose(true)).statusCode, 200);
+  assert.equal((await preference()).json().allowBot, true);
+  assert.equal((await push({
+    update_id: start + 1,
+    my_chat_member: { chat, from, new_chat_member: { user: { id: 99008888 }, status: "kicked" } },
+  })).statusCode, 200);
+  assert.equal((await preference()).json().channel, "blocked");
+  assert.equal((await preference()).json().allowBot, true);
+  assert.equal((await choose(true)).json().code, "BOT_BLOCKED");
+  assert.equal((await choose(false)).statusCode, 200);
+  assert.equal((await preference()).json().allowBot, false);
 });
 test("O08 owner can enable both manual carriers without contract or payment details", async () => {
   const s = (
