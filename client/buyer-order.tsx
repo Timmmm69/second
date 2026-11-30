@@ -10,6 +10,7 @@ import { productSize } from "../shared/catalog-attributes.js";
 import { defaultBuyerGuide } from "../shared/buyer-guide";
 import { BotNotifications } from "./bot-notifications";
 import { mainMiniAppUrl } from "../shared/telegram-launch.js";
+import { storeHours } from "../shared/store-hours";
 
 const draftDefault: Draft = {
   method: "PICKUP",
@@ -105,8 +106,9 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
   const canEdit =
     order.method !== "PICKUP" &&
     ["CHECKING", "PREPARING", "DISPATCH_READY"].includes(order.status);
+  const hours = order.method === "PICKUP" && settings?.calendar ? storeHours(settings.calendar) : null;
   const next: Record<string, string> = {
-    CHECKING: "Заявка принята. Мы проверим наличие товаров и свяжемся с вами для подтверждения заказа.",
+    CHECKING: "Получили вашу заявку. Проверяем наличие вещей.",
     READY_FOR_PICKUP:
       "Приходите в магазин и покажите сотруднику номер и код выдачи.",
     PREPARING: "Вещи проверены. Готовим посылку к отправке.",
@@ -203,10 +205,14 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
         {order.method === "PICKUP" ? (
           <>
             <p>{settings?.address || "Адрес укажет магазин"}</p>
+            {hours && <p>{hours.schedule} · {hours.status}</p>}
+            {hours?.exceptions.slice(0, 2).map(({ day, label, hours }) => (
+              <p className="small-text" key={day}>{label}: {hours}</p>
+            ))}
             <p className="muted">
               <MapLink address={settings?.address} />
-              График и исключения — в разделе «О магазине».
             </p>
+            <button className="text-link" onClick={() => go("/about")}>Подробный график</button>
             {order.status === "READY_FOR_PICKUP" && (
               <>
                 <p>Забрать до {date(order.pickupDeadline)}</p>

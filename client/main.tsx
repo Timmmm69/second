@@ -93,6 +93,7 @@ function App() {
     [offline, setOffline] = useState(!navigator.onLine),
     [sdkReady, setSdkReady] = useState(Boolean(tg()));
   const navigated = useRef(false);
+  const launchConsumed = useRef(Boolean(history.state?.launchConsumed));
   const go = useCallback((to: string) => {
     navigated.current = true;
     if (hashRoute(location.hash) === "/catalog")
@@ -131,6 +132,7 @@ function App() {
       url.searchParams.delete("tgWebAppStartParam");
       url.hash = launch.path;
       history.replaceState({ ...history.state, launchConsumed: true }, "", url);
+      launchConsumed.current = true;
       setPath(launch.path);
     }
   }, [sdkReady, initData]);
@@ -212,7 +214,7 @@ function App() {
     loadSettings().catch(setAuthError);
     const fn = () => {
       navigated.current = true;
-      history.replaceState({ ...history.state, launchConsumed: true }, "");
+      if (launchConsumed.current) history.replaceState({ ...history.state, launchConsumed: true }, "");
       setPath(hashRoute(location.hash));
       window.scrollTo({ top: 0 });
     };

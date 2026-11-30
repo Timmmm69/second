@@ -611,6 +611,18 @@ test("Telegram replies are transactional, private and independent of opt-in", as
   assert.equal(sends, 1);
   const sent = (await pool.query("SELECT state,telegram_message_id FROM outbox_events WHERE id=$1", [welcome])).rows[0];
   assert.deepEqual(sent, { state: "SENT", telegram_message_id: "723" });
+  const orders = replies[1].id;
+  await pool.query(
+    "UPDATE outbox_events SET state='PROCESSING',locked_until=now()-interval '1 second' WHERE id=$1", [orders],
+  );
+  await processOutbox(async (_chat, message) => {
+    assert.match(message.text, /Все ваши заявки/);
+    return { ok: true, messageId: 724 };
+  }, orders);
+  assert.deepEqual(
+    (await pool.query("SELECT state,telegram_message_id FROM outbox_events WHERE id=$1", [orders])).rows[0],
+    { state: "SENT", telegram_message_id: "724" },
+  );
   await pool.query("UPDATE users SET bot_last_start_at=now()-interval '11 seconds' WHERE id=$1", [user.id]);
   assert.equal((await push(start + 7, "/start")).statusCode, 200);
   assert.equal((await pool.query(
