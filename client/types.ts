@@ -189,7 +189,7 @@ export const statusNames: Record<string, string> = {
   READY_FOR_PICKUP: "Можно забирать",
   PREPARING: "Готовим к отправке",
   AWAITING_CUSTOMER: "Нужно ваше решение",
-  DISPATCH_READY: "Оформлено, ещё не сдано",
+  DISPATCH_READY: "Ожидает отправки",
   IN_FULFILLMENT: "Отправлено",
   HANDOVER: "Идёт выдача",
   FULFILLED: "Получено",

@@ -84,7 +84,7 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
     CHECKING: "Заявка принята. Мы проверим наличие товаров и свяжемся с вами для подтверждения заказа.",
     READY_FOR_PICKUP:
       "Приходите в магазин и покажите сотруднику номер и код выдачи.",
-    PREPARING: "Заявка передана владельцу. Он оформит и сдаст посылку вручную.",
+    PREPARING: "Вещи проверены. Готовим посылку к отправке.",
     DISPATCH_READY:
       "Номер отслеживания получен. Посылка ещё в магазине; сообщим, когда передадим её перевозчику.",
     IN_FULFILLMENT: "Следите за посылкой на официальном сайте перевозчика.",
@@ -215,7 +215,7 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
             target="_blank"
             rel="noreferrer"
           >
-            Официальное отслеживание ↗
+            Отследить посылку ↗
           </a>
         </section>
       )}
@@ -309,7 +309,7 @@ export default function OrderPage({ id, onInventoryChange }: { id: string; onInv
               setCancel(true);
             }}
           >
-            Отказаться от части или отменить
+            Изменить или отменить заявку
           </Button>
         )}
         <Button

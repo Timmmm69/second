@@ -80,6 +80,16 @@ test("card opens from catalog immediately and quick navigation reuses fetched da
   }
   await expect(page.getByRole("heading", { name: "Описание" })).toBeVisible();
   await expect(purchase).toBeEnabled();
+  const buyingTerms = page.getByRole("button", { name: "О магазине и условиях покупки", exact: true });
+  const reservationHint = page.getByText("Вещь бронируется после оформления заявки", { exact: true });
+  for (const locator of [buyingTerms, reservationHint]) {
+    await expect(locator).toBeVisible();
+    expect(await locator.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return Array.from(range.getClientRects()).every(rect => rect.left >= -1 && rect.right <= window.innerWidth + 1);
+    })).toBe(true);
+  }
   await page.getByRole("button", { name: "Назад", exact: true }).click();
   await open.click();
   await expect(purchase).toBeEnabled();
