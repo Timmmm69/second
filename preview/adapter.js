@@ -431,6 +431,22 @@
       record('demo.item.draft', item.id);
       return itemView(item);
     }
+    if (path === '/staff/items/bulk-delete-drafts' && method === 'POST') {
+      ensure(body.confirmed === true && Array.isArray(body.items) && body.items.length > 0 && body.items.length <= 10000,
+        422, 'CONFIRM', 'Выберите черновики и подтвердите удаление');
+      const ids = new Set(body.items.map(value => value.id));
+      ensure(ids.size === body.items.length, 422, 'DUPLICATE_ITEMS', 'Вещи не должны повторяться');
+      for (const value of body.items) {
+        const item = findItem(value.id);
+        checkVersion(item, value);
+        ensure(item.publication === 'DRAFT' && ['INTAKE', 'AVAILABLE'].includes(item.physical) && !claimed(item.id)
+          && !orders.some(order => order.lines.some(line => line.itemId === item.id)),
+          409, 'NOT_DELETABLE_DRAFT', 'Удалить можно только неопубликованные черновики');
+      }
+      state.items = state.items.filter(item => !ids.has(item.id));
+      for (const id of ids) record('demo.item.draft-delete', id);
+      return { deletedIds: [...ids], cleanupPending: 0 };
+    }
     if (path === '/staff/items/bulk-hide' && method === 'POST') {
       ensure(body.confirmed, 422, 'CONFIRM', 'Подтвердите изменение');
       const items = body.items.map(value => {

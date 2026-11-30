@@ -214,18 +214,70 @@ function Queue() {
     </div>
   );
 }
+function canDeleteDraft(item: Item) {
+  return item.publication === "DRAFT" && ["INTAKE", "AVAILABLE"].includes(item.physical);
+}
+function canSelectStaffItem(item: Item) {
+  return canDeleteDraft(item) || item.available;
+}
+type DraftDeletion = { deletedIds: string[]; cleanupPending: number };
+function draftDeletionMessage(result: DraftDeletion) {
+  return result.cleanupPending
+    ? "Черновики удалены. Очистка части фотографий будет повторена."
+    : "Удалено черновиков: " + result.deletedIds.length;
+}
 function Items() {
-  const { go } = useApp();
+  const { go, toast, user } = useApp();
   const [q, setQ] = useState(""),
     [state, setState] = useState(""),
-    [bulkIds, setBulkIds] = useState<string[]>([]),
-    [bulkOpen, setBulkOpen] = useState(false),
+    [selecting, setSelecting] = useState(false),
+    [selected, setSelected] = useState<Map<string, Item>>(() => new Map()),
+    [bulkAction, setBulkAction] = useState<"delete" | "hide" | null>(null),
     [scan, setScan] = useState(false);
-  const selectedSnapshots = useRef(new Map<string, Item>());
   const mutation = useMutation();
   const { data, error, loading, reload } = useLoad<{ items: Item[] }>(
-    `/staff/items?q=${encodeURIComponent(q)}&state=${state}`,
+    "/staff/items?q=" + encodeURIComponent(q) + "&state=" + state,
   );
+  const visible = data?.items ?? [];
+  const eligible = visible.filter(canSelectStaffItem);
+  const allSelected = eligible.length > 0 && eligible.every((item) => selected.has(item.id));
+  const drafts = [...selected.values()].filter(canDeleteDraft);
+  const published = [...selected.values()].filter((item) => item.available);
+  const actionItems = bulkAction === "delete" ? drafts : published;
+  const toggle = (item: Item) => {
+    if (!canSelectStaffItem(item) || mutation.busy) return;
+    setSelected((previous) => {
+      const next = new Map(previous);
+      if (next.has(item.id)) next.delete(item.id);
+      else next.set(item.id, item);
+      return next;
+    });
+  };
+  const exitSelection = () => {
+    setSelected(new Map());
+    setSelecting(false);
+  };
+  const applyAction = async () => {
+    if (!bulkAction || !actionItems.length) return;
+    const items = actionItems.map(({ id, version }) => ({ id, version }));
+    const body = { items, confirmed: true };
+    if (bulkAction === "delete") {
+      const result = await mutation.run<DraftDeletion>("/staff/items/bulk-delete-drafts", body);
+      if (!result) return;
+      for (const id of result.deletedIds) saveLocal("staff-editor:" + (user?.id ?? "unknown") + ":" + id, null);
+      toast(draftDeletionMessage(result));
+    } else {
+      const result = await mutation.run("/staff/items/bulk-hide", body);
+      if (!result) return;
+      toast("Снято с витрины: " + items.length);
+    }
+    const remaining = new Map(selected);
+    for (const item of items) remaining.delete(item.id);
+    setSelected(remaining);
+    if (!remaining.size) setSelecting(false);
+    setBulkAction(null);
+    reload();
+  };
   return (
     <div className="page narrow">
       <div className="section-heading">
@@ -273,21 +325,50 @@ function Items() {
         ))}
       </div>
       <ErrorBox error={error} retry={reload} />
-      {mutation.recovery}
-      {bulkIds.length > 0 && (
-        <div className="notice">
-          <Summary label="Выбрано доступных вещей">{bulkIds.length}</Summary>
-          <Button secondary onClick={() => setBulkOpen(true)}>
-            Снять выбранные с витрины
-          </Button>
-          <Button ghost onClick={() => setBulkIds([])}>
-            Сбросить выбор
-          </Button>
+      {!bulkAction && mutation.recovery}
+      <div className={"staff-selection-toolbar" + (selecting ? " is-selecting" : "")}>
+        <div className="staff-selection-heading">
+          {selecting ? (
+            <>
+              <strong aria-live="polite">Выбрано: {selected.size}</strong>
+              <Button ghost disabled={mutation.busy} onClick={exitSelection}>Отмена</Button>
+            </>
+          ) : (
+            <>
+              <span className="muted">{loading ? "" : "Вещей в списке: " + visible.length}</span>
+              <Button ghost disabled={loading || !eligible.length} onClick={() => setSelecting(true)}>Выбрать</Button>
+            </>
+          )}
         </div>
-      )}
+        {selecting && (
+          <>
+            <div className="staff-selection-heading">
+              <Button ghost disabled={loading || mutation.busy || !eligible.length} onClick={() => {
+                setSelected((previous) => {
+                  const next = new Map(previous);
+                  for (const item of eligible) {
+                    if (allSelected) next.delete(item.id);
+                    else if (!next.has(item.id)) next.set(item.id, item);
+                  }
+                  return next;
+                });
+              }}>
+                {allSelected ? "Снять выбор в списке" : "Выбрать все в списке"}
+              </Button>
+              {selected.size > 0 && <Button ghost disabled={mutation.busy} onClick={() => setSelected(new Map())}>Сбросить</Button>}
+            </div>
+            {selected.size > 0 && (
+              <div className="staff-selection-actions">
+                {drafts.length > 0 && <Button secondary danger disabled={mutation.busy} onClick={() => setBulkAction("delete")}>Удалить черновики ({drafts.length})</Button>}
+                {published.length > 0 && <Button secondary disabled={mutation.busy} onClick={() => setBulkAction("hide")}>Снять с витрины ({published.length})</Button>}
+              </div>
+            )}
+          </>
+        )}
+      </div>
       {loading ? (
         <Loading />
-      ) : !data?.items.length ? (
+      ) : !visible.length ? (
         <Empty
           title="Вещей пока нет"
           action={
@@ -301,30 +382,25 @@ function Items() {
         </Empty>
       ) : (
         <div className="item-list">
-          {data.items.map((item) => (
-            <div className="item-row staff-item-row" key={item.id}>
-              {item.available && (
+          {visible.map((item) => (
+            <div className={"item-row staff-item-row" + (selecting && selected.has(item.id) ? " is-selected" : "")} key={item.id}>
+              {selecting && (
                 <label className="bulk-select">
                   <input
                     type="checkbox"
-                    aria-label={`Выбрать ${item.title} для снятия с витрины`}
-                    checked={bulkIds.includes(item.id)}
-                    onChange={(e) => {
-                      if (e.target.checked)
-                        selectedSnapshots.current.set(item.id, item);
-                      else selectedSnapshots.current.delete(item.id);
-                      setBulkIds((v) =>
-                        e.target.checked
-                          ? [...v, item.id]
-                          : v.filter((id) => id !== item.id),
-                      );
-                    }}
+                    aria-label={"Выбрать " + (item.title || "Новая вещь") + " · " + item.sku}
+                    checked={selected.has(item.id)}
+                    disabled={!canSelectStaffItem(item) || mutation.busy}
+                    onChange={() => toggle(item)}
                   />
                 </label>
               )}
               <button
+                type="button"
                 className="staff-row-link"
-                onClick={() => go(`/staff/items/${item.id}`)}
+                disabled={selecting && (!canSelectStaffItem(item) || mutation.busy)}
+                aria-pressed={selecting ? selected.has(item.id) : undefined}
+                onClick={() => selecting ? toggle(item) : go("/staff/items/" + item.id)}
               >
                 <Photo media={item.media[0]} alt={item.title} />
                 <div>
@@ -338,46 +414,39 @@ function Items() {
                     {statusNames[item.publication] || item.publication}
                   </p>
                 </div>
-                <Icon name="next" size={18} />
+                {!selecting && <Icon name="next" size={18} />}
               </button>
             </div>
           ))}
         </div>
       )}
-      {bulkOpen && (
-        <Sheet title="Снять вещи с витрины?" onClose={() => setBulkOpen(false)}>
+      {bulkAction && (
+        <Sheet title={bulkAction === "delete" ? "Удалить черновики навсегда?" : "Снять вещи с витрины?"}
+          onClose={() => { if (!mutation.busy) setBulkAction(null); }}>
           <p>
-            Будут скрыты {bulkIds.length} доступных вещей. Если хотя бы одна уже
-            закреплена, сервер отклонит весь набор.
+            {bulkAction === "delete"
+              ? "Будут окончательно удалены карточки и фотографии. В архив они не попадут. Восстановить их нельзя."
+              : "Вещи будут скрыты с витрины. Если хотя бы одна уже закреплена, сервер отклонит весь набор."}
           </p>
-          {bulkIds
-            .map((id) => selectedSnapshots.current.get(id))
-            .filter((item): item is Item => Boolean(item))
-            .map((item) => (
-              <p key={item.id}>
-                {item.title} · {item.sku}
-              </p>
+          <Summary label="Количество вещей">{actionItems.length}</Summary>
+          <div className="staff-selection-review">
+            {actionItems.slice(0, 3).map((item) => (
+              <p key={item.id}>{item.title || "Новая вещь"} · {item.sku}</p>
             ))}
+            {actionItems.length > 3 && (
+              <details><summary>Ещё {actionItems.length - 3}</summary>
+                {actionItems.slice(3).map((item) => <p key={item.id}>{item.title || "Новая вещь"} · {item.sku}</p>)}
+              </details>
+            )}
+          </div>
           {mutation.recovery}
-          <Button
-            disabled={mutation.busy}
-            onClick={async () => {
-              const result = await mutation.run("/staff/items/bulk-hide", {
-                items: bulkIds.map((id) => ({
-                  id,
-                  version: selectedSnapshots.current.get(id)!.version,
-                })),
-                confirmed: true,
-              });
-              if (result) {
-                setBulkIds([]);
-                setBulkOpen(false);
-                reload();
-              }
-            }}
-          >
-            Подтвердить снятие с витрины
-          </Button>
+          <div className="button-stack">
+            <Button secondary={bulkAction === "delete"} danger={bulkAction === "delete"} disabled={mutation.busy || !actionItems.length}
+              onClick={() => void applyAction()}>
+              {mutation.busy ? "Выполняем…" : bulkAction === "delete" ? "Удалить навсегда" : "Подтвердить снятие с витрины"}
+            </Button>
+            <Button ghost disabled={mutation.busy} onClick={() => setBulkAction(null)}>Отмена</Button>
+          </div>
         </Sheet>
       )}
       {scan && (
@@ -486,6 +555,7 @@ function ItemEditor({ id }: { id: string }) {
   const [size, setSize] = useState(incoming?.backup.size ?? "");
   const [attempted, setAttempted] = useState(false);
   const [draftSaving, setDraftSaving] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   // The version of the actual editable fields, not the most recently fetched media.
   const [editVersion, setEditVersion] = useState<number | null>(incoming?.backup.version ?? null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -766,6 +836,9 @@ function ItemEditor({ id }: { id: string }) {
           }}>
           <Icon name="copy" size={18} /> Дублировать
         </Button>}
+        {item && canDeleteDraft(item) && <Button secondary danger
+          disabled={mutation.busy || draftSaving || uploading || mediaBusy}
+          onClick={() => setDeleteOpen(true)}>Удалить черновик</Button>}
       </div>
       {item && (dirty || backup) &&
         <p className="small-text">Перед дублированием сохраните или проверьте незавершённые изменения.</p>}
@@ -1172,6 +1245,27 @@ function ItemEditor({ id }: { id: string }) {
             )}
           </div>
         </section>
+      )}
+      {deleteOpen && item && (
+        <Sheet title="Удалить черновик навсегда?" onClose={() => { if (!mutation.busy) setDeleteOpen(false); }}>
+          <p>{item.title || "Новая вещь"} · {item.sku}</p>
+          <p>Карточка и все её фотографии будут удалены без архива. Восстановить черновик нельзя.</p>
+          {mutation.recovery}
+          <div className="button-stack">
+            <Button secondary danger disabled={mutation.busy || uploading || mediaBusy || draftSaving} onClick={async () => {
+              const result = await mutation.run<DraftDeletion>("/staff/items/bulk-delete-drafts", {
+                items: [{ id: item.id, version: item.version }], confirmed: true,
+              });
+              if (!result) return;
+              saveLocal(backupKey, null);
+              setDirty(false);
+              setBackup(null);
+              toast(draftDeletionMessage(result));
+              go("/staff/items");
+            }}>{mutation.busy ? "Удаляем…" : "Удалить навсегда"}</Button>
+            <Button ghost disabled={mutation.busy} onClick={() => setDeleteOpen(false)}>Отмена</Button>
+          </div>
+        </Sheet>
       )}
       {preview && (
         <Sheet title="Предпросмотр" onClose={() => setPreview(false)}>

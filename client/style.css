@@ -2171,3 +2171,25 @@ button > svg, .button > svg { flex-shrink: 0; display: block; }
 .photo-preview-strip > div { flex: 0 0 68px; text-align: center; font-size: .75rem; color: var(--mute); }
 .photo-preview-strip .photo-wrap,
 .photo-preview-strip .photo-placeholder { width: 68px; border-radius: 9px; margin-bottom: 4px; }
+
+
+/* Staff list multi-selection: normal rows stay unchanged outside selection. */
+.staff-selection-toolbar { background: #fff; padding: 6px 0; }
+.staff-selection-toolbar.is-selecting {
+  position: sticky;
+  top: calc(76px + max(env(safe-area-inset-top, 0px), var(--tg-top)));
+  z-index: 10;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+.compact-landscape .staff-selection-toolbar.is-selecting { position: static; }
+.staff-selection-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.staff-selection-heading .muted { font-size: .875rem; }
+.staff-selection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.staff-selection-actions .button { flex: 1 1 140px; min-height: 44px; font-size: .875rem; padding: 10px 12px; }
+.staff-item-row.is-selected { background: var(--field-selected); border-radius: 12px; }
+.staff-item-row .bulk-select { flex: 0 0 44px; cursor: pointer; }
+.staff-item-row .bulk-select input { width: 20px; height: 20px; accent-color: var(--ink); margin: 0; }
+.staff-selection-review { margin: 8px 0 16px; overflow-wrap: anywhere; }
+.staff-selection-review p { font-size: .875rem; margin: 4px 0; }
+.staff-selection-review summary { cursor: pointer; min-height: 44px; display: list-item; padding: 10px 0; }

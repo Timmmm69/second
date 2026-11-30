@@ -140,3 +140,56 @@ test("empty draft can be saved and measured; color accepts free text and keyboar
   expect(mock.mobile.pageErrors).toEqual([]);
   expect(mock.mobile.unexpectedRequests.filter((url) => !url.startsWith("blob:"))).toEqual([]);
 });
+
+
+test("staff selection mode deletes only selected drafts and keeps the existing bulk hide action", async ({ page, browserName }) => {
+  const mobile = await installMobileMocks(page, browserName);
+  const makeItem = (id: string, title: string, publication: string, physical: string): Item => ({
+    id, sku: id, title, category: "tops", priceMinor: 1000, publication, physical,
+    version: 1, attributes: {}, measurements: {}, media: [], available: publication === "PUBLISHED" && physical === "AVAILABLE",
+  });
+  let items = [
+    makeItem("draft-one", "Черновик 1", "DRAFT", "INTAKE"),
+    makeItem("draft-two", "Черновик 2", "DRAFT", "INTAKE"),
+    makeItem("published", "Витрина 1", "PUBLISHED", "AVAILABLE"),
+    makeItem("sold", "Проданная 1", "PUBLISHED", "SOLD"),
+  ];
+  let deleted: string[] = [], hidden: string[] = [];
+  await page.route("**/api/auth/me", (route) => route.fulfill({ json: {
+    user: { id: "staff-editor-mobile", telegramId: "990000002", role: "STAFF" }, dev: false,
+  } }));
+  await page.route("**/api/staff/categories", (route) => route.fulfill({ json: [] }));
+  await page.route(/\/api\/staff\/items\?/, (route) => {
+    const state = new URL(route.request().url()).searchParams.get("state");
+    return route.fulfill({ json: { items: items.filter(item => !state || item.publication === state || item.physical === state) } });
+  });
+  await page.route("**/api/staff/items/bulk-delete-drafts", (route) => {
+    deleted = route.request().postDataJSON().items.map((item: { id: string }) => item.id);
+    items = items.filter(item => !deleted.includes(item.id));
+    return route.fulfill({ json: { deletedIds: deleted, cleanupPending: 0 } });
+  });
+  await page.route("**/api/staff/items/bulk-hide", (route) => {
+    hidden = route.request().postDataJSON().items.map((item: { id: string }) => item.id);
+    items = items.map(item => hidden.includes(item.id) ? { ...item, publication: "HIDDEN", available: false } : item);
+    return route.fulfill({ json: { items } });
+  });
+  await page.goto("/#/staff/items");
+  await expect(page.getByText("Черновик 1", { exact: true })).toBeVisible();
+  await expect(page.locator(".bulk-select")).toHaveCount(0);
+  await page.getByRole("button", { name: "Выбрать", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: /Проданная 1/ })).toBeDisabled();
+  await page.getByRole("button", { name: "Выбрать все в списке" }).click();
+  await expect(page.getByText("Выбрано: 3", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Удалить черновики (2)" }).click();
+  await expect(page.getByText("Удалить черновики навсегда?")).toBeVisible();
+  await page.getByRole("button", { name: "Удалить навсегда", exact: true }).click();
+  await expect.poll(() => deleted).toEqual(["draft-one", "draft-two"]);
+  await expect(page.getByText("Черновик 1", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Выбрано: 1", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Снять с витрины (1)" }).click();
+  await page.getByRole("button", { name: "Подтвердить снятие с витрины" }).click();
+  await expect.poll(() => hidden).toEqual(["published"]);
+  await expect(page.locator(".bulk-select")).toHaveCount(0);
+  await expect(page.getByText("Проданная 1", { exact: true })).toBeVisible();
+  expect(mobile.pageErrors).toEqual([]);
+});

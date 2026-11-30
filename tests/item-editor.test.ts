@@ -1,7 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { access, rm } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
 import { buildApp } from "../server/app.js";
@@ -234,4 +234,65 @@ test("drafts are listed to staff even with no title, but never enter buyer avail
     method: "POST", url: "/api/catalog/availability", payload: { itemIds: [draft.id] },
   });
   assert.deepEqual(available.json().availableIds, []);
+});
+
+
+test("draft deletion removes rows, ready and retired files, and old card snapshots; retry is safe", async () => {
+  const creationKey = randomUUID();
+  const create = () => app.inject({
+    method: "POST", url: "/api/staff/items/draft",
+    headers: { cookie: staff, "idempotency-key": creationKey }, payload: { title: "Удаляемый черновик" },
+  });
+  const created = await create();
+  assert.equal(created.statusCode, 200, created.body);
+  const first = created.json();
+  inserted.add(first.id);
+  const second = await createDraft();
+  const untouched = await createDraft();
+  const photos: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const buffer = await sharp({ create: { width: 70, height: 80, channels: 3,
+      background: { r: 20 + i * 40, g: 90, b: 100 } } }).jpeg().toBuffer();
+    const response = await upload(first.id, buffer);
+    assert.equal(response.statusCode, 200, response.body);
+    photos.push(response.json().id);
+  }
+  assert.equal((await send("DELETE", "/staff/media/" + photos[0])).statusCode, 200);
+  const loaded = (await app.inject({ url: "/api/staff/items/" + first.id, headers: { cookie: staff } })).json();
+  const items = [{ id: first.id, version: loaded.version }, { id: second.id, version: second.version }];
+  const payload = { items, confirmed: true };
+  const url = "/api/staff/items/bulk-delete-drafts";
+  assert.equal((await app.inject({ method: "POST", url, headers: { cookie: buyer, "idempotency-key": randomUUID() }, payload })).statusCode, 403);
+  assert.equal((await send("POST", "/staff/items/bulk-delete-drafts", { items, confirmed: false })).statusCode, 422);
+  assert.equal((await send("POST", "/staff/items/bulk-delete-drafts", { items: [items[0], items[0]], confirmed: true })).statusCode, 422);
+  assert.equal((await send("POST", "/staff/items/bulk-delete-drafts", { items: [items[0], { ...items[1], version: -1 }], confirmed: true })).statusCode, 409);
+  await access(path.join(config.mediaDir, photos[0], "original.webp"));
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM items WHERE id=ANY($1::uuid[])", [items.map((item) => item.id)])).rows[0].n, 2);
+  const deleteKey = randomUUID();
+  const execute = () => app.inject({ method: "POST", url, headers: { cookie: staff, "idempotency-key": deleteKey }, payload });
+  const deleted = await execute();
+  assert.equal(deleted.statusCode, 200, deleted.body);
+  assert.deepEqual(deleted.json(), { deletedIds: items.map((item) => item.id), cleanupPending: 0 });
+  assert.deepEqual((await execute()).json(), deleted.json());
+  assert.equal((await create()).statusCode, 410, "old create request cannot recreate a deleted card");
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM media_assets WHERE item_id=$1", [first.id])).rows[0].n, 0);
+  for (const id of photos) await assert.rejects(access(path.join(config.mediaDir, id)), { code: "ENOENT" });
+  for (const item of items)
+    assert.equal((await app.inject({ url: "/api/staff/items/" + item.id, headers: { cookie: staff } })).statusCode, 404);
+  assert.equal((await app.inject({ url: "/api/staff/items/" + untouched.id, headers: { cookie: staff } })).statusCode, 200);
+  assert.equal((await pool.query("SELECT response->>'deletedDraft' AS deleted FROM idempotency_records WHERE key=$1", [creationKey])).rows[0].deleted, "true");
+});
+
+test("mixed deletion of a published item and a draft is rejected atomically", async () => {
+  const draft = await createDraft();
+  const candidate = await createDraft({ title: "В продаже", category: "tops", priceMinor: 1000 });
+  const published = await send("POST", "/staff/items/" + candidate.id + "/publish", { version: candidate.version, checked: true });
+  assert.equal(published.statusCode, 200, published.body);
+  const result = await send("POST", "/staff/items/bulk-delete-drafts", {
+    items: [{ id: draft.id, version: draft.version }, { id: candidate.id, version: published.json().version }],
+    confirmed: true,
+  });
+  assert.equal(result.statusCode, 409, result.body);
+  assert.equal(result.json().code, "NOT_DELETABLE_DRAFT");
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM items WHERE id=ANY($1::uuid[])", [[draft.id, candidate.id]])).rows[0].n, 2);
 });
