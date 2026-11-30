@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client";
 import { api, command, readLocal, saveLocal } from "./api";
 import { AppContext } from "./context";
 import { tg } from "./telegram";
+import { hashRoute, resolveLaunch } from "../shared/telegram-launch.js";
 import { createAuthBootstrap } from "./auth-bootstrap";
 import { createReferenceCache } from "./reference-data";
 import { Button, ErrorBox, Icon, Loading, Sheet } from "./ui";
@@ -65,20 +66,6 @@ class RouteErrorBoundary extends Component<
     );
   }
 }
-function miniAppRouteHint() {
-  const query = new URLSearchParams(location.search);
-  const start =
-    query.get("tgWebAppStartParam") ||
-    new URLSearchParams(tg()?.initData || "").get("start_param") ||
-    "";
-  const match =
-    /^(item|order)_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(
-      start,
-    );
-  return match
-    ? `/${match[1].toLowerCase() === "item" ? "items" : "orders"}/${match[2]}`
-    : null;
-}
 function App() {
   const navRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -90,9 +77,7 @@ function App() {
     measure();
     return () => observer.disconnect();
   }, []);
-  const [path, setPath] = useState(
-      location.hash.slice(1) || miniAppRouteHint() || "/catalog",
-    ),
+  const [path, setPath] = useState(() => resolveLaunch(new URL(location.href), tg()?.initData, history.state?.launchConsumed).path),
     [user, setUser] = useState<User | null>(null),
     [dev, setDev] = useState(false),
     [authLoading, setAuthLoading] = useState(true),
@@ -107,8 +92,11 @@ function App() {
     [toast, setToast] = useState(""),
     [offline, setOffline] = useState(!navigator.onLine),
     [sdkReady, setSdkReady] = useState(Boolean(tg()));
+  const navigated = useRef(false);
+  const launchConsumed = useRef(Boolean(history.state?.launchConsumed));
   const go = useCallback((to: string) => {
-    if ((location.hash.slice(1) || "/catalog") === "/catalog")
+    navigated.current = true;
+    if (hashRoute(location.hash) === "/catalog")
       saveLocal("catalogScroll", window.scrollY);
     if (to !== location.hash.slice(1)) location.hash = to;
     setMenu(false);
@@ -134,6 +122,20 @@ function App() {
     () => api("/auth/me"),
   ));
   const initData = sdkReady ? tg()?.initData || undefined : undefined;
+  useEffect(() => {
+    const url = new URL(location.href);
+    // The Telegram script reads the bootstrap fragment before the router normalizes it.
+    if (!sdkReady && /(?:#|[?&])tgWebAppData=/.test(url.hash)) return;
+    const launch = resolveLaunch(url, initData, history.state?.launchConsumed);
+    if (launch.explicit && !navigated.current) {
+      url.searchParams.delete("launch");
+      url.searchParams.delete("tgWebAppStartParam");
+      url.hash = launch.path;
+      history.replaceState({ ...history.state, launchConsumed: true }, "", url);
+      launchConsumed.current = true;
+      setPath(launch.path);
+    }
+  }, [sdkReady, initData]);
   const refreshUser = useCallback(async () => {
     const data = await api<{ user: User | null; dev: boolean }>("/auth/me");
     setUser(data.user);
@@ -148,10 +150,7 @@ function App() {
         if (active) {
           setUser(result.user);
           setDev(result.dev);
-          if (!location.hash) {
-            const hint = miniAppRouteHint();
-            if (hint) go(hint);
-          }
+          setAuthError(null);
         }
       } catch (e) {
         if (active) setAuthError(e);
@@ -162,7 +161,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, [go, initData]);
+  }, [initData]);
   const staff = path.startsWith("/staff") || path.startsWith("/owner");
   const staffCategories = staff && (user?.role === "OWNER" || user?.role === "STAFF");
   const categoryPath = staffCategories ? "/staff/categories" : "/categories";
@@ -214,7 +213,9 @@ function App() {
   useEffect(() => {
     loadSettings().catch(setAuthError);
     const fn = () => {
-      setPath(location.hash.slice(1) || "/catalog");
+      navigated.current = true;
+      if (launchConsumed.current) history.replaceState({ ...history.state, launchConsumed: true }, "");
+      setPath(hashRoute(location.hash));
       window.scrollTo({ top: 0 });
     };
     const net = () => setOffline(!navigator.onLine);
@@ -663,7 +664,7 @@ function App() {
           </div>
         )}
         {authLoading && path !== "/catalog" && !path.startsWith("/items/") ? (
-          <Loading />
+          <Loading label={path.startsWith("/orders/") ? "Открываем заявку…" : undefined} />
         ) : (
           <main id="main-content">
             <RouteErrorBoundary key={path} onCatalog={() => go("/catalog")}>
@@ -683,14 +684,8 @@ function App() {
                   )
                 ) : (
                   <div className="page">
-                    <ErrorBox
-                      error={
-                        new Error(
-                          "Служебный раздел доступен сотрудникам магазина",
-                        )
-                      }
-                    />
-                    <Button onClick={() => go("/catalog")}>В каталог</Button>
+                    <p role="alert">Этот раздел недоступен.</p>
+                    <Button onClick={() => go("/catalog")}>Открыть магазин</Button>
                   </div>
                 )
               ) : (
@@ -717,7 +712,7 @@ function App() {
             : [
                 ["/catalog", "search", "Каталог"],
                 ["/selection", "bag", "Корзина"],
-                ["/orders", "orders", "Мои обращения"],
+                ["/orders", "orders", "Мои заявки"],
               ]
           ).map(([to, icon, label]) => (
             <button

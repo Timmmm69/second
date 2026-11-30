@@ -1,4 +1,5 @@
 import { config } from "./config.js";
+import { telegramUsername } from "../shared/telegram-launch.js";
 
 type LaunchSettings = {
   acceptingOrders?: boolean;
@@ -28,8 +29,12 @@ export function orderingIssue(settings: LaunchSettings) {
 
 /** Customer-visible rules only: never expose carrier contracts or internal schemes. */
 export function publicSettings(settings: Record<string, any>) {
+  const botUsername = telegramUsername(config.botUsername);
+  const support = telegramUsername(settings.telegramUsername);
   return {
     ...settings,
+    botUsername,
+    telegramUsername: support?.toLowerCase() === botUsername?.toLowerCase() ? "" : support ?? "",
     acceptingOrders: !orderingIssue(settings),
     carriers: Object.fromEntries(Object.entries(settings.carriers as Record<string, any>).map(([key, carrier]) => [key, {enabled:carrier.enabled, terms:carrier.terms}])),
   };

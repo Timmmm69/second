@@ -3,7 +3,7 @@ import { command } from "./api";
 import { useApp } from "./context";
 import { Button, Empty, ErrorBox, Icon, Loading, useLoad } from "./ui";
 import { date, statusNames, type Event } from "./types";
-import { tg } from "./telegram";
+import { BotNotifications } from "./bot-notifications";
 
 export default function Events() {
   const { user, go, toast } = useApp();
@@ -13,11 +13,8 @@ export default function Events() {
   const [actionError, setError] = useState<unknown>(null);
   return (
     <div className="page narrow">
-      <h1>Уведомления и контакты</h1>
-      <p className="muted">
-        Только события по вашим обращениям. Сроки действуют независимо от
-        доставки сообщения.
-      </p>
+      <h1>Уведомления в Telegram</h1>
+      <BotNotifications />
       <ErrorBox error={error || actionError} retry={reload} />
       {loading ? (
         <Loading />
@@ -53,54 +50,6 @@ export default function Events() {
       )}
       {user && (
         <>
-          <section className="detail-section">
-            <h2>Уведомления в Telegram</h2>
-            <p>
-              Можно разрешить Telegram-боту присылать статусы. Рекламной
-              подписки нет.
-            </p>
-            <Button
-              secondary
-              onClick={() => {
-                if (tg()?.requestWriteAccess)
-                  tg()?.requestWriteAccess?.((allowed) => {
-                    command(
-                      "/me/contact-preference",
-                      { allowBot: allowed },
-                      "PATCH",
-                    )
-                      .then(() =>
-                        toast(
-                          allowed
-                            ? "Сервисные уведомления включены"
-                            : "Статусы остаются доступны в приложении",
-                        ),
-                      )
-                      .catch(setError);
-                  });
-                else
-                  command("/me/contact-preference", { allowBot: true }, "PATCH")
-                    .then(() =>
-                      toast(
-                        "Канал включён. Бот сможет писать после разрешения в Telegram.",
-                      ),
-                    )
-                    .catch(setError);
-              }}
-            >
-              Разрешить сообщения бота
-            </Button>
-            <Button
-              ghost
-              onClick={() =>
-                command("/me/contact-preference", { allowBot: false }, "PATCH")
-                  .then(() => toast("Сообщения бота выключены"))
-                  .catch(setError)
-              }
-            >
-              Выключить сообщения бота
-            </Button>
-          </section>
           <section className="detail-section">
             <h2>Мои данные</h2>
             <p>

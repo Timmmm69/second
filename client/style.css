@@ -1982,6 +1982,7 @@ button > svg, .button > svg { flex-shrink: 0; display: block; }
 .editor-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
 .editor-shortcuts a { display: inline-flex; min-height: 44px; align-items: center; padding: 8px 16px; border: 1px solid var(--line); border-radius: 50px; font-size: .875rem; text-decoration: none; }
 #editor-basic, #editor-photos { scroll-margin-top: 100px; }
+.order-target { scroll-margin-top: calc(76px + var(--tg-top)); }
 .checkbox-row { display:flex; gap:12px; align-items:center; min-height:44px; }
 .defect-notice summary { min-height: 44px; padding: 10px 0; }
 .bulk-select { min-width: 44px; }

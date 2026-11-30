@@ -1317,6 +1317,7 @@ function StaffOrder({ id }: { id: string }) {
     [note, setNote] = useState(""),
     [propose, setPropose] = useState(false),
     [proposed, setProposed] = useState<string[]>([]),
+    [proposalMissing, setProposalMissing] = useState(false),
     [message, setMessage] = useState(""),
     [respondBy, setRespondBy] = useState(""),
     [returnReason, setReturnReason] = useState(""),
@@ -1520,7 +1521,7 @@ function StaffOrder({ id }: { id: string }) {
             <p className="small-text">
               Готовность доступна после сохранённой проверки каждой вещи.
             </p>
-            <Button secondary onClick={() => setPropose(true)}>
+            <Button secondary onClick={() => { setProposalMissing(false); setPropose(true); }}>
               Не все вещи найдены
             </Button>
           </div>
@@ -2033,6 +2034,12 @@ function StaffOrder({ id }: { id: string }) {
               <span>{line.title}</span>
             </label>
           ))}
+          {proposed.length < reserved.length && (
+            <label className="check-row">
+              <input type="checkbox" checked={proposalMissing} onChange={e => setProposalMissing(e.target.checked)} />
+              <span>Часть вещей не найдена</span>
+            </label>
+          )}
           <Textarea
             label="Что изменилось и почему"
             value={message}
@@ -2053,6 +2060,7 @@ function StaffOrder({ id }: { id: string }) {
               const result = await action(`/staff/orders/${id}/propose`, {
                 version: order.version,
                 lineIds: proposed,
+                ...(proposalMissing && proposed.length < reserved.length ? { reason: "missing" } : {}),
                 message,
                 respondBy: new Date(`${respondBy}:00+03:00`).toISOString(),
               });

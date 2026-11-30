@@ -65,6 +65,7 @@ export interface Settings {
   address: string;
   phone: string;
   telegramUsername: string;
+  botUsername?: string | null;
   seller: string;
   documents: {
     privacy: string;
