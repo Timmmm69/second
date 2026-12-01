@@ -623,11 +623,92 @@ test("Telegram replies are transactional, private and independent of opt-in", as
     (await pool.query("SELECT state,telegram_message_id FROM outbox_events WHERE id=$1", [orders])).rows[0],
     { state: "SENT", telegram_message_id: "724" },
   );
-  await pool.query("UPDATE users SET bot_last_start_at=now()-interval '11 seconds' WHERE id=$1", [user.id]);
+  await pool.query("UPDATE users SET bot_last_start_at=now()-interval '31 seconds' WHERE id=$1", [user.id]);
   assert.equal((await push(start + 7, "/start")).statusCode, 200);
   assert.equal((await pool.query(
     "SELECT count(*)::int AS count FROM outbox_events WHERE recipient_id=$1 AND event_type='BOT_REPLY_WELCOME_RETURN'", [user.id],
   )).rows[0].count, 1);
+});
+test("Telegram command cooldown coalesces concurrent repeats without renewing the window", async () => {
+  const telegramId = 19_900_000_000 + randomBytes(4).readUInt32BE() * 2;
+  const start = telegramId * 10;
+  config.webhookSecret = "local-test-secret";
+  config.botUsername = "luchok_test_bot";
+  const push = async (offset: number, text: string, senderId = telegramId) => {
+    const response = await app.inject({
+      method: "POST", url: "/api/telegram/webhook", remoteAddress: "192.0.2.12",
+      headers: { "x-telegram-bot-api-secret-token": config.webhookSecret },
+      payload: {
+        update_id: start + offset,
+        message: { chat: { type: "private", id: senderId }, from: { id: senderId }, text },
+      },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+  };
+  await Promise.all([push(0, "/orders"), push(1, "/ORDERS@luchok_test_bot")]);
+  const user = (await pool.query("SELECT id FROM users WHERE telegram_id=$1", [telegramId])).rows[0];
+  const queued = async (event: string, userId = user.id) => (await pool.query(
+    "SELECT id,business_key FROM outbox_events WHERE recipient_id=$1 AND event_type=$2 ORDER BY business_key",
+    [userId, `BOT_REPLY_${event}`],
+  )).rows;
+  assert.equal((await queued("ORDERS")).length, 1);
+
+  await push(2, "/help");
+  await push(3, "/orders", telegramId + 1);
+  const other = (await pool.query("SELECT id FROM users WHERE telegram_id=$1", [telegramId + 1])).rows[0];
+  assert.equal((await queued("HELP")).length, 1);
+  assert.equal((await queued("ORDERS", other.id)).length, 1);
+
+  const ageOrders = async (seconds: number) => (await pool.query(
+    `UPDATE telegram_command_cooldowns SET accepted_at=clock_timestamp()-make_interval(secs => $2)
+     WHERE user_id=$1 AND command='orders' RETURNING accepted_at::text AS at`, [user.id, seconds],
+  )).rows[0].at;
+  const at = await ageOrders(20);
+  await push(4, "/orders");
+  assert.equal((await queued("ORDERS")).length, 1);
+  assert.equal((await pool.query(
+    "SELECT accepted_at::text AS at FROM telegram_command_cooldowns WHERE user_id=$1 AND command='orders'", [user.id],
+  )).rows[0].at, at);
+  await ageOrders(31);
+  // Even the repeat that was suppressed must not turn into a fresh command on redelivery.
+  await Promise.all([push(0, "/orders"), push(1, "/ORDERS@luchok_test_bot"), push(4, "/orders")]);
+  assert.equal((await queued("ORDERS")).length, 1);
+  await push(5, "/orders");
+  const orders = await queued("ORDERS");
+  assert.equal(orders.length, 2);
+  assert.equal(orders[1].business_key, `telegram-update:${start + 5}`);
+  const delivered: string[] = [];
+  for (const order of orders) await processOutbox(async (chatId, message) => {
+    assert.equal(chatId, String(telegramId));
+    assert.match(message.text, /Все ваши заявки/);
+    delivered.push(order.id);
+    return { ok: true, messageId: 730 + delivered.length };
+  }, order.id);
+  assert.deepEqual(delivered, orders.map(order => order.id));
+
+  await push(6, "/start");
+  await pool.query("UPDATE users SET bot_last_start_at=now()-interval '20 seconds' WHERE id=$1", [user.id]);
+  await push(7, "/start");
+  assert.equal((await queued("WELCOME_RETURN")).length, 0);
+  for (const offset of [8, 9]) {
+    await pool.query("UPDATE users SET bot_last_start_at=now()-interval '31 seconds' WHERE id=$1", [user.id]);
+    await push(offset, "/start");
+  }
+  assert.equal((await queued("WELCOME_FIRST")).length, 1);
+  assert.equal((await queued("WELCOME_RETURN")).length, 2);
+
+  await push(10, "Вопрос");
+  await push(11, "Ещё вопрос");
+  assert.equal((await queued("AUTO")).length, 1);
+  await pool.query("UPDATE users SET bot_last_auto_reply_at=now()-interval '11 minutes' WHERE id=$1", [user.id]);
+  await push(12, "Новый вопрос");
+  assert.equal((await queued("AUTO")).length, 2);
+
+  const commercialEvent = `INSERT INTO outbox_events(entity_id,entity_version,event_type,recipient_id,message)
+                           VALUES($1,1,'ORDER_CREATED',$2,'test') ON CONFLICT DO NOTHING RETURNING id`;
+  const entityId = key();
+  assert.equal((await pool.query(commercialEvent, [entityId, user.id])).rowCount, 1);
+  assert.equal((await pool.query(commercialEvent, [entityId, user.id])).rowCount, 0);
 });
 test("Telegram confirms channel availability before opt-in and blocking preserves preference", async t => {
   const oldToken = config.botToken;
