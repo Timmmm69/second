@@ -81,20 +81,25 @@ export async function acceptTelegramUpdate(c: PoolClient, update: z.infer<typeof
     "SELECT id,bot_started_at FROM users WHERE telegram_id=$1 FOR UPDATE", [from.id],
   )).rows[0];
   const kind: ReplyKind = isStart ? user.bot_started_at ? "WELCOME_RETURN" : "WELCOME_FIRST" : reply ?? "AUTO";
-  if (isStart || !reply) {
-    const updated = isStart ? await c.query(
-      `UPDATE users SET bot_started_at=coalesce(bot_started_at,clock_timestamp()),bot_last_start_at=clock_timestamp()
-       WHERE id=$1 AND (bot_last_start_at IS NULL OR bot_last_start_at <= clock_timestamp()-interval '10 seconds')`, [user.id],
-    ) : await c.query(
-      `UPDATE users SET bot_last_auto_reply_at=clock_timestamp()
-       WHERE id=$1 AND (bot_last_auto_reply_at IS NULL OR bot_last_auto_reply_at <= clock_timestamp()-interval '10 minutes')`, [user.id],
-    );
-    if (!updated.rowCount) return null;
-  }
+  // The user row is locked above. Accept at most one command per window, without
+  // extending the window on repeats. The update ID, cooldown and reply commit together.
+  const accepted = isStart ? await c.query(
+    `UPDATE users SET bot_started_at=coalesce(bot_started_at,clock_timestamp()),bot_last_start_at=clock_timestamp()
+     WHERE id=$1 AND (bot_last_start_at IS NULL OR bot_last_start_at <= clock_timestamp()-interval '30 seconds')`, [user.id],
+  ) : reply ? await c.query(
+    `INSERT INTO telegram_command_cooldowns(user_id,command,accepted_at) VALUES($1,$2,clock_timestamp())
+     ON CONFLICT(user_id,command) DO UPDATE SET accepted_at=excluded.accepted_at
+     WHERE telegram_command_cooldowns.accepted_at <= excluded.accepted_at-interval '30 seconds'`, [user.id, command],
+  ) : await c.query(
+    `UPDATE users SET bot_last_auto_reply_at=clock_timestamp()
+     WHERE id=$1 AND (bot_last_auto_reply_at IS NULL OR bot_last_auto_reply_at <= clock_timestamp()-interval '10 minutes')`, [user.id],
+  );
+  if (!accepted.rowCount) return null;
+
   const replyId = randomUUID();
   await c.query(
     `INSERT INTO outbox_events(id,entity_id,entity_version,event_type,recipient_id,message,payload,business_key)
-     VALUES($1,$2,1,$3,$2,'',$4,$5) ON CONFLICT DO NOTHING`,
+     VALUES($1,$2,1,$3,$2,'',$4,$5)`,
     [replyId, user.id, `BOT_REPLY_${kind}`, { templateVersion: 1 }, `telegram-update:${update.update_id}`],
   );
   return replyId;
