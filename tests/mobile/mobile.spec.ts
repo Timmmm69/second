@@ -497,6 +497,8 @@ test("opening a scrolled catalog item paints its first photo at the top", async 
   const openFromCatalog = async () => {
     // Center first, then tap coordinates so Playwright cannot scroll on our behalf
     // during navigation. Capture the first rendered position, not the eventual one.
+    await catalogCard.waitFor({ state: "visible" });
+    await layoutFrames(page); // Let the catalog finish restoring its saved position.
     await catalogCard.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
     await layoutFrames(page);
     const catalogY = await scrollY();
@@ -567,6 +569,8 @@ test("edge back requires a deliberate swipe and returns to the same catalog posi
   await page.route(/\/api\/catalog(?:\?.*)?$/, (route) => route.fulfill({ json: { items, nextCursor: null } }));
   await page.goto("/#/catalog");
   const card = page.locator(".product-card").last().locator(".product-link");
+  await card.waitFor({ state: "visible" });
+  await layoutFrames(page);
   await card.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
   await layoutFrames(page);
   const catalogY = await page.evaluate(() => window.scrollY);
@@ -632,7 +636,13 @@ test("edge back from a direct item link stays in the shop without adding a histo
   await page.goto("/#/about");
   await page.goto("/#/items/" + sampleId);
   const historyLength = await page.evaluate(() => history.length);
-  await syntheticDrag(page.locator(".gallery-cover"), 110, 0, "end", 28);
+  const cover = page.locator(".gallery-cover");
+  for (const cancelability of [[false, false], [true, false]] as const) {
+    await syntheticDrag(cover, 110, 0, "end", 28, cancelability);
+    await expect(page).toHaveURL(new RegExp("#/items/" + sampleId + "$"));
+  }
+  const recovered = await syntheticDrag(cover, 110, 0, "end", 28, [false, true]);
+  expect(recovered).toEqual({ firstPrevented: false, lastPrevented: true });
   await expect(page).toHaveURL(/#\/catalog$/);
   expect(await page.evaluate(() => history.length)).toBe(historyLength);
 });

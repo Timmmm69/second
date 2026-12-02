@@ -30,7 +30,7 @@ export function useItemBackSwipe(enabled: boolean, onBack: () => void): RefCallb
     const move = (event: TouchEvent) => {
       if (!start) return;
       const point = event.touches[0];
-      if (!available() || event.touches.length !== 1 || point.identifier !== start.id || !event.cancelable) {
+      if (!available() || event.touches.length !== 1 || point.identifier !== start.id || event.defaultPrevented) {
         start = null;
         return;
       }
@@ -42,7 +42,14 @@ export function useItemBackSwipe(enabled: boolean, onBack: () => void): RefCallb
           start = null;
           return;
         }
+        // Chromium can deliver the start of a new swipe as non-cancelable while
+        // the previous scroll is still coasting. Wait until it hands control back.
+        if (!event.cancelable) return;
         start.claimed = true;
+      } else if (!event.cancelable) {
+        // If the browser takes over an already claimed gesture, don't navigate.
+        start = null;
+        return;
       }
       // Once claimed, the cover must not interpret this same gesture as a photo swipe.
       event.preventDefault();
