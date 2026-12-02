@@ -12,7 +12,8 @@ import {
 import { createRoot } from "react-dom/client";
 import { api, command, readLocal, saveLocal } from "./api";
 import { AppContext } from "./context";
-import { tg } from "./telegram";
+import { tapFeedback, tg } from "./telegram";
+import { useItemBackSwipe } from "./use-item-back-swipe";
 import { hashRoute, resolveLaunch } from "../shared/telegram-launch.js";
 import { createAuthBootstrap } from "./auth-bootstrap";
 import { createReferenceCache } from "./reference-data";
@@ -96,11 +97,27 @@ function App() {
   const launchConsumed = useRef(Boolean(history.state?.launchConsumed));
   const go = useCallback((to: string) => {
     navigated.current = true;
-    if (hashRoute(location.hash) === "/catalog")
-      saveLocal("catalogScroll", window.scrollY);
-    if (to !== location.hash.slice(1)) location.hash = to;
+    const fromCatalog = hashRoute(location.hash) === "/catalog";
+    if (fromCatalog) saveLocal("catalogScroll", window.scrollY);
+    if (to !== location.hash.slice(1)) {
+      if (fromCatalog && to.startsWith("/items/")) {
+        // Mark this specific entry so back never leaves the shop on a deep link.
+        history.pushState({ ...history.state, itemOpenedFromCatalog: to }, "", "#" + to);
+        setPath(to);
+      } else {
+        location.hash = to;
+      }
+    }
     setMenu(false);
   }, []);
+  const backToCatalog = useCallback(() => {
+    const current = hashRoute(location.hash);
+    if (!current.startsWith("/items/")) return;
+    tapFeedback("light");
+    if (history.state?.itemOpenedFromCatalog === current) history.back();
+    else location.replace("#/catalog");
+  }, []);
+  const itemSwipeRef = useItemBackSwipe(path.startsWith("/items/") && !menu, backToCatalog);
   useEffect(() => {
     const script = document.getElementById("telegram-sdk");
     const ready = () => {
@@ -668,7 +685,7 @@ function App() {
         {authLoading && path !== "/catalog" && !path.startsWith("/items/") ? (
           <Loading label={path.startsWith("/orders/") ? "Открываем заявку…" : undefined} />
         ) : (
-          <main id="main-content">
+          <main id="main-content" ref={itemSwipeRef}>
             <RouteErrorBoundary key={path} onCatalog={() => go("/catalog")}>
               <Suspense fallback={<Loading />}>
               {staff ? (

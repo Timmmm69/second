@@ -292,10 +292,10 @@ export async function touchDrag(page: Page, client: CDPSession, start: { x: numb
 }
 
 /** Tests event arbitration only; it cannot establish native WebKit scrolling. */
-export async function syntheticDrag(locator: Locator, dx: number, dy: number, mode: "end" | "cancel" | "multitouch" = "end") {
-  return locator.evaluate((element, { dx, dy, mode }) => {
+export async function syntheticDrag(locator: Locator, dx: number, dy: number, mode: "end" | "cancel" | "multitouch" = "end", startX?: number) {
+  return locator.evaluate((element, { dx, dy, mode, startX }) => {
     const bounds = element.getBoundingClientRect();
-    const start = { identifier: 1, target: element, clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 };
+    const start = { identifier: 1, target: element, clientX: startX ?? bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 };
     const point = (fraction: number) => ({ ...start, clientX: start.clientX + dx * fraction, clientY: start.clientY + dy * fraction });
     const dispatch = (type: string, touches: typeof start[], changedTouches = touches) => {
       const event = new Event(type, { bubbles: true, cancelable: true });
@@ -309,5 +309,5 @@ export async function syntheticDrag(locator: Locator, dx: number, dy: number, mo
     const lastPrevented = dispatch("touchmove", mode === "multitouch" ? [point(1), { ...point(1), identifier: 2 }] : [point(1)]);
     dispatch(mode === "cancel" ? "touchcancel" : "touchend", [], [point(1)]);
     return { firstPrevented, lastPrevented };
-  }, { dx, dy, mode });
+  }, { dx, dy, mode, startX });
 }
