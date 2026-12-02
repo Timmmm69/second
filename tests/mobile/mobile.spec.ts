@@ -476,6 +476,87 @@ test("rotation that dismisses the keyboard restores navigation with search still
   await expect(page.locator(".bottom-nav")).toBeVisible();
 });
 
+
+test("opening a scrolled catalog item paints its first photo at the top", async ({ page, mobile }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const item = { ...mobile.items[0], description: "Описание тестовой вещи. ".repeat(100) };
+  const items = [
+    ...Array.from({ length: 24 }, (_, index) => ({ ...item, id: "scroll-item-" + index })),
+    item,
+  ];
+  let releaseDetail!: () => void;
+  const detailPending = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(/\/api\/catalog(?:\?.*)?$/, (route) => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route("**/api/items/" + item.id, async (route) => {
+    await detailPending;
+    await route.fulfill({ json: item });
+  });
+  const catalogCard = page.locator(".product-card").last().locator(".product-link");
+  const cover = page.locator(".gallery-cover");
+  const scrollY = () => page.evaluate(() => window.scrollY);
+  const openFromCatalog = async () => {
+    // Center first, then tap coordinates so Playwright cannot scroll on our behalf
+    // during navigation. Capture the first rendered position, not the eventual one.
+    await catalogCard.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    await layoutFrames(page);
+    const catalogY = await scrollY();
+    expect(catalogY).toBeGreaterThan(page.viewportSize()!.height);
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const photo = document.querySelector<HTMLElement>(".gallery-cover");
+        if (!photo) return;
+        observer.disconnect();
+        const header = document.querySelector(".app-header")!.getBoundingClientRect();
+        const bounds = photo.getBoundingClientRect();
+        photo.dataset.firstViewport = JSON.stringify({
+          y: window.scrollY,
+          photoTop: bounds.top,
+          headerBottom: header.bottom,
+          photoVisible: Math.min(bounds.bottom, window.innerHeight) > Math.max(bounds.top, header.bottom),
+        });
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    await tapVisible(page, catalogCard);
+    await expect(cover).toHaveAttribute("data-first-viewport", /.+/);
+    const initial = JSON.parse((await cover.getAttribute("data-first-viewport"))!) as {
+      y: number; photoTop: number; headerBottom: number; photoVisible: boolean;
+    };
+    expect(initial.y, "A new item must not inherit any catalog scroll at its first render").toBeLessThanOrEqual(1);
+    expect(initial.photoTop).toBeGreaterThanOrEqual(initial.headerBottom - 1);
+    expect(initial.photoVisible).toBe(true);
+    await expect(cover.locator(".photo-counter")).toHaveText("1 / 3");
+    return catalogY;
+  };
+
+  try {
+    await page.goto("/#/catalog");
+    const catalogY = await openFromCatalog();
+    await expect(page.locator(".item-cta > button")).toBeDisabled();
+
+    // Users who scroll while the API is responding must not be yanked back.
+    await page.evaluate(() => window.scrollTo({ top: 180, behavior: "instant" }));
+    expect(await scrollY()).toBe(180);
+    releaseDetail();
+    await expect(page.locator(".item-cta > button")).toBeEnabled();
+    await layoutFrames(page);
+    expect(await scrollY()).toBe(180);
+
+    await page.evaluate(() => history.back());
+    await expect(catalogCard).toBeVisible();
+    await expect.poll(scrollY).toBe(catalogY);
+
+    // The cached detail path must also open at the first photo.
+    await openFromCatalog();
+    await expect(page.locator(".item-cta > button")).toBeEnabled();
+    await syntheticDrag(cover, -90, 0);
+    await expect(cover.locator(".photo-counter")).toHaveText("2 / 3");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  } finally {
+    releaseDetail();
+  }
+});
+
 async function purchaseGeometry(page: Page) {
   return page.evaluate(() => {
     const nav = document.querySelector<HTMLElement>(".bottom-nav")!;

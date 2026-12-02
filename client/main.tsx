@@ -215,8 +215,10 @@ function App() {
     const fn = () => {
       navigated.current = true;
       if (launchConsumed.current) history.replaceState({ ...history.state, launchConsumed: true }, "");
-      setPath(hashRoute(location.hash));
-      window.scrollTo({ top: 0 });
+      const nextPath = hashRoute(location.hash);
+      setPath(nextPath);
+      // The item page resets after it commits, without inheriting smooth scrolling.
+      if (!nextPath.startsWith("/items/")) window.scrollTo({ top: 0 });
     };
     const net = () => setOffline(!navigator.onLine);
     window.addEventListener("hashchange", fn);
