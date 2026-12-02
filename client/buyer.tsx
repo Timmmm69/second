@@ -1,5 +1,5 @@
 import { catalogAudiences, productColor, productSize } from "../shared/catalog-attributes.js";
-import { lazy, useCallback, useEffect, useId, useRef, useState, useMemo, useSyncExternalStore, type FormEvent } from "react";
+import { lazy, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, useSyncExternalStore, type FormEvent } from "react";
 import { SEARCH_DEBOUNCE_MS, shouldApplyCatalogSearch } from "./catalog-search";
 import { requestCatalog } from "./catalog-request";
 import { CatalogFilterAccordion, CatalogFilterSelect } from "./catalog-filters";
@@ -619,6 +619,10 @@ function CatalogProductCard({ item, categoryName, priority, loadPhoto, onOpen, s
 }
 
 function ItemPage({ id }: { id: string }) {
+  useLayoutEffect(() => {
+    // A keyed item mounts once per route. Reset before paint, never on API or photo updates.
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, []);
   const { go, authLoading, selectionIds, setSelection, settings, toast } = useApp();
   const [catalogItem] = useState(() => catalogCache?.items.find((item) => item.id === id));
   const [cachedDetail] = useState(() => {

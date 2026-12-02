@@ -292,22 +292,25 @@ export async function touchDrag(page: Page, client: CDPSession, start: { x: numb
 }
 
 /** Tests event arbitration only; it cannot establish native WebKit scrolling. */
-export async function syntheticDrag(locator: Locator, dx: number, dy: number, mode: "end" | "cancel" | "multitouch" = "end") {
-  return locator.evaluate((element, { dx, dy, mode }) => {
+export async function syntheticDrag(locator: Locator, dx: number, dy: number, mode: "end" | "cancel" | "multitouch" = "end", startX?: number,
+  moveCancelability: readonly [boolean, boolean] = [true, true],
+) {
+  return locator.evaluate((element, { dx, dy, mode, startX, moveCancelability }) => {
     const bounds = element.getBoundingClientRect();
-    const start = { identifier: 1, target: element, clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 };
+    const start = { identifier: 1, target: element, clientX: startX ?? bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 };
     const point = (fraction: number) => ({ ...start, clientX: start.clientX + dx * fraction, clientY: start.clientY + dy * fraction });
-    const dispatch = (type: string, touches: typeof start[], changedTouches = touches) => {
-      const event = new Event(type, { bubbles: true, cancelable: true });
+    const dispatch = (type: string, touches: typeof start[], changedTouches = touches, cancelable = true) => {
+      const event = new Event(type, { bubbles: true, cancelable });
       Object.defineProperties(event, { touches: { value: touches }, changedTouches: { value: changedTouches } });
       element.dispatchEvent(event);
       return event.defaultPrevented;
     };
     dispatch("touchstart", [start]);
-    const firstPrevented = dispatch("touchmove", [point(0.25)]);
+    const firstPrevented = dispatch("touchmove", [point(0.25)], undefined, moveCancelability[0]);
     if (mode === "multitouch") dispatch("touchstart", [point(0.25), { ...point(0.25), identifier: 2 }]);
-    const lastPrevented = dispatch("touchmove", mode === "multitouch" ? [point(1), { ...point(1), identifier: 2 }] : [point(1)]);
+    const lastPrevented = dispatch("touchmove", mode === "multitouch" ? [point(1), { ...point(1), identifier: 2 }] : [point(1)],
+      undefined, moveCancelability[1]);
     dispatch(mode === "cancel" ? "touchcancel" : "touchend", [], [point(1)]);
     return { firstPrevented, lastPrevented };
-  }, { dx, dy, mode });
+  }, { dx, dy, mode, startX, moveCancelability });
 }

@@ -476,6 +476,177 @@ test("rotation that dismisses the keyboard restores navigation with search still
   await expect(page.locator(".bottom-nav")).toBeVisible();
 });
 
+
+test("opening a scrolled catalog item paints its first photo at the top", async ({ page, mobile }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const item = { ...mobile.items[0], description: "Описание тестовой вещи. ".repeat(100) };
+  const items = [
+    ...Array.from({ length: 24 }, (_, index) => ({ ...item, id: "scroll-item-" + index })),
+    item,
+  ];
+  let releaseDetail!: () => void;
+  const detailPending = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  await page.route(/\/api\/catalog(?:\?.*)?$/, (route) => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route("**/api/items/" + item.id, async (route) => {
+    await detailPending;
+    await route.fulfill({ json: item });
+  });
+  const catalogCard = page.locator(".product-card").last().locator(".product-link");
+  const cover = page.locator(".gallery-cover");
+  const scrollY = () => page.evaluate(() => window.scrollY);
+  const openFromCatalog = async () => {
+    // Center first, then tap coordinates so Playwright cannot scroll on our behalf
+    // during navigation. Capture the first rendered position, not the eventual one.
+    await catalogCard.waitFor({ state: "visible" });
+    await layoutFrames(page); // Let the catalog finish restoring its saved position.
+    await catalogCard.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    await layoutFrames(page);
+    const catalogY = await scrollY();
+    expect(catalogY).toBeGreaterThan(page.viewportSize()!.height);
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const photo = document.querySelector<HTMLElement>(".gallery-cover");
+        if (!photo) return;
+        observer.disconnect();
+        const header = document.querySelector(".app-header")!.getBoundingClientRect();
+        const bounds = photo.getBoundingClientRect();
+        photo.dataset.firstViewport = JSON.stringify({
+          y: window.scrollY,
+          photoTop: bounds.top,
+          headerBottom: header.bottom,
+          photoVisible: Math.min(bounds.bottom, window.innerHeight) > Math.max(bounds.top, header.bottom),
+        });
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    await tapVisible(page, catalogCard);
+    await expect(cover).toHaveAttribute("data-first-viewport", /.+/);
+    const initial = JSON.parse((await cover.getAttribute("data-first-viewport"))!) as {
+      y: number; photoTop: number; headerBottom: number; photoVisible: boolean;
+    };
+    expect(initial.y, "A new item must not inherit any catalog scroll at its first render").toBeLessThanOrEqual(1);
+    expect(initial.photoTop).toBeGreaterThanOrEqual(initial.headerBottom - 1);
+    expect(initial.photoVisible).toBe(true);
+    await expect(cover.locator(".photo-counter")).toHaveText("1 / 3");
+    return catalogY;
+  };
+
+  try {
+    await page.goto("/#/catalog");
+    const catalogY = await openFromCatalog();
+    await expect(page.locator(".item-cta > button")).toBeDisabled();
+
+    // Users who scroll while the API is responding must not be yanked back.
+    await page.evaluate(() => window.scrollTo({ top: 180, behavior: "instant" }));
+    expect(await scrollY()).toBe(180);
+    releaseDetail();
+    await expect(page.locator(".item-cta > button")).toBeEnabled();
+    await layoutFrames(page);
+    expect(await scrollY()).toBe(180);
+
+    await page.evaluate(() => history.back());
+    await expect(catalogCard).toBeVisible();
+    await expect.poll(scrollY).toBe(catalogY);
+
+    // The cached detail path must also open at the first photo.
+    await openFromCatalog();
+    await expect(page.locator(".item-cta > button")).toBeEnabled();
+    await syntheticDrag(cover, -90, 0);
+    await expect(cover.locator(".photo-counter")).toHaveText("2 / 3");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  } finally {
+    releaseDetail();
+  }
+});
+
+
+test("edge back requires a deliberate swipe and returns to the same catalog position", async ({ page, mobile, browserName }) => {
+  const item = mobile.items[0];
+  const items = [
+    ...Array.from({ length: 24 }, (_, index) => ({ ...item, id: "edge-item-" + index })),
+    item,
+  ];
+  await page.route(/\/api\/catalog(?:\?.*)?$/, (route) => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.goto("/#/catalog");
+  const card = page.locator(".product-card").last().locator(".product-link");
+  await card.waitFor({ state: "visible" });
+  await layoutFrames(page);
+  await card.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await layoutFrames(page);
+  const catalogY = await page.evaluate(() => window.scrollY);
+  expect(catalogY).toBeGreaterThan(page.viewportSize()!.height);
+  await tapVisible(page, card);
+  const itemUrl = new RegExp("#/items/" + item.id + "$");
+  await expect(page).toHaveURL(itemUrl);
+
+  const cover = page.locator(".gallery-cover");
+  const counter = cover.locator(".photo-counter");
+  await expect(counter).toHaveText("1 / 3");
+  await syntheticDrag(cover, -95, 0, "end", 28);
+  await expect(counter).toHaveText("2 / 3");
+  for (const [dx, dy, mode, startX] of [
+    [42, 0, "end", 28],
+    [95, 80, "end", 28],
+    [95, 0, "cancel", 28],
+    [95, 0, "multitouch", 28],
+    [95, 0, "end", 120],
+  ] as const) {
+    await syntheticDrag(cover, dx, dy, mode, startX);
+    await expect(page).toHaveURL(itemUrl);
+  }
+  // A rightward swipe away from the edge belongs to the photos, not navigation.
+  await expect(counter).toHaveText("1 / 3");
+
+  await cover.tap();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await syntheticDrag(dialog.locator(".gallery-view"), 105, 0, "end", 28);
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(itemUrl);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  const historyLength = await page.evaluate(() => history.length);
+  if (browserName === "chromium") {
+    const client = await page.context().newCDPSession(page);
+    const bounds = await cover.boundingBox();
+    expect(bounds).not.toBeNull();
+    const y = bounds!.y + 75;
+    // A real vertical gesture from the same edge must still scroll the item.
+    await touchDrag(page, client, { x: 28, y: y + 100 }, { x: 28, y });
+    await expect(page).toHaveURL(itemUrl);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(20);
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    await layoutFrames(page);
+    await touchDrag(page, client, { x: 28, y }, { x: 137, y });
+    await client.detach();
+  } else {
+    await syntheticDrag(cover, 105, 0, "end", 28);
+  }
+  await expect(page).toHaveURL(/#\/catalog$/);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(catalogY);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+  // Browser Forward still works because the gesture went back, not to a new entry.
+  await page.evaluate(() => history.forward());
+  await expect(page).toHaveURL(itemUrl);
+  await expect(cover).toBeInViewport();
+});
+
+test("edge back from a direct item link stays in the shop without adding a history entry", async ({ page }) => {
+  await page.goto("/#/about");
+  await page.goto("/#/items/" + sampleId);
+  const historyLength = await page.evaluate(() => history.length);
+  const cover = page.locator(".gallery-cover");
+  for (const cancelability of [[false, false], [true, false]] as const) {
+    await syntheticDrag(cover, 110, 0, "end", 28, cancelability);
+    await expect(page).toHaveURL(new RegExp("#/items/" + sampleId + "$"));
+  }
+  const recovered = await syntheticDrag(cover, 110, 0, "end", 28, [false, true]);
+  expect(recovered).toEqual({ firstPrevented: false, lastPrevented: true });
+  await expect(page).toHaveURL(/#\/catalog$/);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+});
+
 async function purchaseGeometry(page: Page) {
   return page.evaluate(() => {
     const nav = document.querySelector<HTMLElement>(".bottom-nav")!;

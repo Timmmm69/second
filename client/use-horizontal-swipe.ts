@@ -46,7 +46,7 @@ export function useHorizontalSwipe<T extends HTMLElement>({ enabled, onSwipe }: 
     const move = (event: TouchEvent) => {
       if (!gesture) return;
       const point = event.touches[0];
-      if (!maySwipe() || event.touches.length !== 1 || point.identifier !== gesture.identifier) {
+      if (event.defaultPrevented || !maySwipe() || event.touches.length !== 1 || point.identifier !== gesture.identifier) {
         gesture = null;
         suppressClick();
         return;
