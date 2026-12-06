@@ -15,6 +15,9 @@ test("campaign allowlist accepts Telegram launch and web campaign, hides arbitra
   assert.equal(shopSource(new URL("https://test.invalid/#/catalog"), "start_param=src_instagram_profile"), "instagram_profile");
   assert.equal(shopSource(new URL("https://test.invalid/?utm_source=telegram&utm_medium=social&utm_campaign=new_arrivals")), "telegram_new_arrivals");
   assert.equal(shopSource(new URL("https://test.invalid/?utm_source=private-text")), "unmarked");
+  const conflict = new URL("https://test.invalid/?utm_source=telegram&utm_medium=social&utm_campaign=new_arrivals&tgWebAppStartParam=src_shop_qr");
+  assert.equal(shopSource(conflict), "shop_qr");
+  assert.equal(shopSource(conflict, "start_param=src_instagram_profile"), "instagram_profile");
 });
 
 test("production intake deduplicates visits and exports only contracted fields with stable UUIDs", async t => {

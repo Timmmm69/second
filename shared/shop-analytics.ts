@@ -13,13 +13,23 @@ const campaigns = {
 export type ShopSource = keyof typeof campaigns | "unmarked";
 export const shopSources = ["unmarked", ...Object.keys(campaigns)] as [ShopSource, ...ShopSource[]];
 
-export function shopSource(url: URL, telegramInit = ""): ShopSource {
+function telegramFragment(url: URL) {
   const hash = url.hash.slice(1);
-  const fragment = new URLSearchParams(hash.startsWith("/") ? hash.split("?")[1] ?? "" : hash);
-  const target = url.searchParams.get("tgWebAppStartParam") ?? fragment.get("tgWebAppStartParam") ??
-    new URLSearchParams(telegramInit || fragment.get("tgWebAppData") || "").get("start_param");
+  return new URLSearchParams(hash.startsWith("/") ? hash.split("?")[1] ?? "" : hash);
+}
+
+export function hasTelegramLaunch(url: URL) {
+  return [url.searchParams, telegramFragment(url)].some(params =>
+    [...params.keys()].some(key => key.startsWith("tgWebApp")));
+}
+
+export function shopSource(url: URL, telegramInit = ""): ShopSource {
+  const fragment = telegramFragment(url);
+  const target = new URLSearchParams(telegramInit || fragment.get("tgWebAppData") || "").get("start_param") ??
+    url.searchParams.get("tgWebAppStartParam") ?? fragment.get("tgWebAppStartParam");
+  const tagged = target?.startsWith("src_") ? target.slice(4) : undefined;
+  if (tagged && Object.hasOwn(campaigns, tagged)) return tagged as ShopSource;
   for (const [source, values] of Object.entries(campaigns)) {
-    if (target === "src_" + source) return source as ShopSource;
     if (["utm_source", "utm_medium", "utm_campaign"].every((name, i) =>
       url.searchParams.getAll(name).length === 1 && url.searchParams.get(name) === values[i]))
       return source as ShopSource;

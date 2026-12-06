@@ -112,3 +112,40 @@ for (const mode of ["OWNER", "STAFF", "dev", "disabled", "global-privacy"] as co
     expect(records).toHaveLength(0);
   });
 }
+
+for (const role of ["BUYER", "OWNER"] as const) {
+  test("a Telegram launch waits for the verified " + role + " identity before tracking", async ({ page, browserName }) => {
+    const { records } = await mockShop(page, browserName);
+    await page.addInitScript(() => localStorage.setItem("luchok:usage-consent-v1", "yes"));
+    await page.route("**/api/auth/me", route => route.fulfill({ json: { user: null, dev: false } }));
+    let releaseLogin!: () => void;
+    const hold = new Promise<void>(resolve => { releaseLogin = resolve; });
+    await page.route("**/api/auth/telegram", async route => {
+      await hold;
+      await route.fulfill({ json: { user: { ...buyer, role }, dev: false } });
+    });
+    await page.goto("/?tgWebAppStartParam=src_shop_qr");
+    await page.getByRole("button", { name: "Открыть " + sampleTitle }).click();
+    await expect(page.getByRole("heading", { name: sampleTitle })).toBeVisible();
+    expect(records).toHaveLength(0);
+
+    const login = page.waitForRequest("**/api/auth/telegram");
+    await page.evaluate(() => {
+      const telegram = (window as Window & { Telegram?: { WebApp: { initData: string } } }).Telegram!;
+      telegram.WebApp.initData = "start_param=src_shop_qr";
+    });
+    await page.getByRole("button", { name: "Меню магазина" }).click();
+    await login;
+    expect(records).toHaveLength(0);
+    const authenticated = page.waitForResponse("**/api/auth/telegram");
+    releaseLogin();
+    await authenticated;
+    if (role === "BUYER") {
+      await expect.poll(() => records.some(row => row.data.event === "shop_opened")).toBe(true);
+      expect(records.every(row => row.data.channel === "telegram" && row.data.source === "shop_qr")).toBe(true);
+    } else {
+      await expect(page.getByRole("button", { name: "Режим сотрудника" }).first()).toBeVisible();
+      expect(records).toHaveLength(0);
+    }
+  });
+}
