@@ -43,7 +43,13 @@ export function loadConfig(env = process.env) {
     databasePoolMax > 30
   )
     throw new Error("PG_POOL_MAX must be an integer between 1 and 30");
+  const token = env.POSTHOG_PROJECT_TOKEN;
+  const origin = env.POSTHOG_API_HOST?.replace(/\/$/, "");
+  const shopPostHog = production && env.POSTHOG_ANALYTICS_ENABLED === "true" &&
+    token && /^phc_[A-Za-z0-9_-]{12,120}$/.test(token) && (origin === "https://eu.i.posthog.com" || origin === "https://us.i.posthog.com")
+    ? { token, origin } : undefined;
   return {
+    shopPostHog,
     production,
     localDev,
     port: Number(env.PORT ?? 3000),

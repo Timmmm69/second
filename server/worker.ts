@@ -1,4 +1,5 @@
 import { tick } from "./jobs.js";
+import { exportShopEvents } from "./shop-analytics.js";
 import { pool } from "./db.js";
 let stopping = false,
   waitTimer: ReturnType<typeof setTimeout> | undefined,
@@ -12,6 +13,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, stop);
 while (!stopping) {
   try {
     await tick();
+    await exportShopEvents().catch(() => console.error(JSON.stringify({ event: "analytics_export_deferred" })));
   } catch (e) {
     process.stderr.write(
       JSON.stringify({

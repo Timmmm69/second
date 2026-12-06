@@ -1,6 +1,8 @@
 import { createContext, useContext } from "react";
 import type { Category, Item, Settings, User } from "./types";
+import type { ShopEvent } from "../shared/shop-analytics.js";
 export interface AppContextValue {
+  track: (event: ShopEvent) => void;
   user: User | null;
   authLoading: boolean;
   dev: boolean;

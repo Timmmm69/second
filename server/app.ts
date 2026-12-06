@@ -17,6 +17,8 @@ import { readItems, registerCatalog } from "./catalog.js";
 import { registerCategories } from "./categories.js";
 import { registerSettings } from "./settings.js";
 import { registerMedia, serveMedia } from "./media.js";
+import { registerShopAnalytics } from "./shop-analytics.js";
+import { registerOwnerAnalytics } from "./analytics-report.js";
 import { registerOrders } from "./orders.js";
 import { registerCheckoutData } from "./checkout-data.js";
 export async function buildApp({ staticFiles = true } = {}) {
@@ -183,6 +185,8 @@ export async function buildApp({ staticFiles = true } = {}) {
       await registerCatalog(api);
       await registerCheckoutData(api);
       await registerSettings(api);
+      registerShopAnalytics(api);
+      registerOwnerAnalytics(api);
       await registerMedia(api);
       await registerOrders(api);
     },
