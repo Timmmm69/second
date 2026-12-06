@@ -200,6 +200,7 @@ async function processOrders(c: PoolClient) {
     );
 }
 async function retention(c: PoolClient) {
+  await c.query("DELETE FROM shop_funnel_events WHERE occurred_at < now() - interval '45 days'");
   const expiredDrafts = (await c.query("SELECT user_id FROM checkout_drafts WHERE updated_at<clock_timestamp()-interval '7 days' ORDER BY user_id")).rows;
   for (const draft of expiredDrafts) {
     await c.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [draft.user_id]);

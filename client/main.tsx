@@ -11,6 +11,8 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 import { api, command, readLocal, saveLocal } from "./api";
+import { captureShopEvent, setUsageConsent, usageConsent } from "./shop-analytics";
+import { shopSource, type ShopEvent } from "../shared/shop-analytics.js";
 import { AppContext } from "./context";
 import { tapFeedback, tg } from "./telegram";
 import { useItemBackSwipe } from "./use-item-back-swipe";
@@ -180,6 +182,15 @@ function App() {
     };
   }, [initData]);
   const staff = path.startsWith("/staff") || path.startsWith("/owner");
+  const [consent, setConsent] = useState(usageConsent);
+  const [entryUrl] = useState(() => new URL(location.href));
+  const allowStats = settings?.usageAnalytics === true && !staff && !authLoading && !authError && !dev &&
+    import.meta.env.VITE_PUBLIC_DEMO !== "1" && (!user || user.role === "BUYER");
+  const track = useCallback((event: ShopEvent) => {
+    if (allowStats && consent === "yes") captureShopEvent(event, shopSource(entryUrl, initData), initData ? "telegram" : "browser");
+  }, [allowStats, consent, entryUrl, initData]);
+  useEffect(() => { track("shop_opened"); }, [track]);
+  const changeConsent = (allow: boolean) => setConsent(setUsageConsent(allow));
   const staffCategories = staff && (user?.role === "OWNER" || user?.role === "STAFF");
   const categoryPath = staffCategories ? "/staff/categories" : "/categories";
   const categoryKey = staffCategories ? `staff:${user.id}` : staff && authLoading ? null : categoryPath;
@@ -581,9 +592,10 @@ function App() {
         setSelectionIds(unique);
         setItems(fetched.filter((i): i is Item => i !== null));
       }
+      if (unique.some(id => !selectionIds.includes(id))) track("selection_added");
       saveLocal("selection", unique);
     },
-    [user],
+    [user, selectionIds, track],
   );
   const authenticated = () => {
     if (user) return true;
@@ -618,6 +630,7 @@ function App() {
       value={{
         user,
         authLoading,
+        track,
         dev,
         demo: import.meta.env.VITE_PUBLIC_DEMO === "1",
         settings,
@@ -677,6 +690,12 @@ function App() {
             <button className="demo-reset" onClick={async () => { if (!confirm("Сбросить ваши тестовые обращения и изменения магазина?")) return; try { await command("/demo/reset"); for (const key of Object.keys(localStorage)) if (key.startsWith("luchok-demo:")) localStorage.removeItem(key); location.hash = "/catalog"; location.reload(); } catch(e) { setAuthError(e); setMenu(true); } }}>Сбросить</button>
           </div>
         </aside> : dev && <aside className="preview-note" role="note">Локальная тестовая среда</aside>}
+        {allowStats && consent === null && (
+          <aside className="usage-choice" aria-label="Настройка статистики">
+            <span>Разрешить статистику магазина? Сохраним шаги по каталогу и оформлению без контактных данных. Для отчётов используем PostHog.</span>
+            <div><button onClick={() => changeConsent(true)}>Разрешить</button><button onClick={() => changeConsent(false)}>Отказаться</button></div>
+          </aside>
+        )}
         {offline && (
           <div className="network-bar" role="status">
             Нет соединения. Оформление и выдача временно недоступны.
@@ -763,6 +782,9 @@ function App() {
       {menu && (
         <Sheet title="Меню магазина" onClose={() => setMenu(false)}>
           <div className="menu-list">
+            {allowStats && <button onClick={() => changeConsent(consent !== "yes")}>
+              <Icon name="settings" />{consent === "yes" ? "Отключить статистику" : "Разрешить статистику"}
+            </button>}
             <button onClick={() => go("/about")}>
               <Icon name="pin" />О магазине и документы
               <Icon name="next" />

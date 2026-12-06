@@ -140,7 +140,7 @@ function catalogPath(filters: CatalogFilters, cursor = "") {
 }
 
 function Catalog() {
-  const { authLoading, categories, go, selectionIds, setSelection, toast, settings } = useApp();
+  const { authLoading, categories, go, selectionIds, setSelection, toast, settings, track } = useApp();
   const [filters, setFilters] = useState(readCatalogFilters),
     [q, setQ] = useState(filters.q || ""),
     [filterOpen, setFilterOpen] = useState(false),
@@ -154,6 +154,8 @@ function Catalog() {
     [loading, setLoading] = useState(true);
   const filterKey = JSON.stringify(filters);
   const currentPage = page?.filterKey === filterKey ? page : null;
+  const emptySearch = Boolean(filters.q?.trim() && currentPage && !currentPage.cursor && !currentPage.items.length);
+  useEffect(() => { if (emptySearch) track("search_no_results"); }, [emptySearch, track]);
   const items = currentPage?.items ?? emptyCatalog;
   const more = currentPage?.next;
   const currentPageRef = useRef(currentPage);
@@ -623,7 +625,7 @@ function ItemPage({ id }: { id: string }) {
     // A keyed item mounts once per route. Reset before paint, never on API or photo updates.
     window.scrollTo({ top: 0, behavior: "instant" });
   }, []);
-  const { go, authLoading, selectionIds, setSelection, settings, toast } = useApp();
+  const { go, authLoading, selectionIds, setSelection, settings, toast, track } = useApp();
   const [catalogItem] = useState(() => catalogCache?.items.find((item) => item.id === id));
   const [cachedDetail] = useState(() => {
     const cached = itemDetails.get(id);
@@ -631,6 +633,7 @@ function ItemPage({ id }: { id: string }) {
   });
   const { data, error, loading, reload } = useLoad<Item>(cachedDetail ? null : `/items/${id}`);
   const confirmed = data ?? cachedDetail;
+  useEffect(() => { if (confirmed?.id === id) track("product_viewed"); }, [confirmed?.id, id, track]);
   const item = confirmed ?? (error ? undefined : catalogItem);
   useEffect(() => {
     if (!data) return;
@@ -1080,7 +1083,7 @@ type CheckoutOperation = {
 };
 
 function Checkout() {
-  const { user, settings, selection, selectionIds, refreshSelection, refreshSettings, go, toast, offline, demo } = useApp();
+  const { user, settings, selection, selectionIds, refreshSelection, refreshSettings, go, toast, offline, demo, track } = useApp();
   const account = user?.id || "anonymous";
   const operationStorage = `${account}:checkout-operation`;
   const leaseStorage = `${account}:checkout-lease`;
@@ -1128,12 +1131,15 @@ function Checkout() {
   };
   const unavailable = selectionIds.length !== selection.length || selection.some(item => !item.available);
 
+  const checkoutReady = Boolean(user && loaded && settings?.acceptingOrders && selection.length && !unavailable && !offline);
+  useEffect(() => { if (checkoutReady) track("checkout_started"); }, [checkoutReady, track]);
   const recordPending = (operation: CheckoutOperation | string | null) => {
     saveLocal(operationStorage, operation);
     setPending(operation);
   };
   const complete = (order: Order) => {
     if (!order?.id) throw new Error("Не удалось получить подтверждение сохранения заявки");
+    track("order_submitted");
     invalidateCatalog();
     recordPending(null);
     saveLocal(leaseStorage, null);

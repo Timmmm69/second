@@ -2194,3 +2194,7 @@ button > svg, .button > svg { flex-shrink: 0; display: block; }
 .staff-selection-review { margin: 8px 0 16px; overflow-wrap: anywhere; }
 .staff-selection-review p { font-size: .875rem; margin: 4px 0; }
 .staff-selection-review summary { cursor: pointer; min-height: 44px; display: list-item; padding: 10px 0; }
+
+.usage-choice { margin: .65rem 1rem; padding: .75rem; border: 1px solid #d5d5d5; border-radius: .75rem; font-size: .875rem; }
+.usage-choice div { display: flex; gap: .5rem; margin-top: .4rem; }
+.usage-choice button { min-height: 44px; padding: .35rem .8rem; border: 1px solid currentColor; border-radius: .5rem; background: transparent; color: inherit; }

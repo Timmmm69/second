@@ -57,6 +57,7 @@ export interface Carrier {
   verifiedAt?: string;
 }
 export interface Settings {
+  usageAnalytics?: boolean;
   buyerGuide?: import("../shared/buyer-guide").BuyerGuide;
   about?: string;
   phoneIsTest?: boolean;
