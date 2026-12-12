@@ -401,7 +401,7 @@ export async function processOutbox(deliver: Delivery = telegramDelivery, replyI
 export async function tick(
   options: { deliver?: Delivery; skipOutbox?: boolean } = {},
 ) {
-  await tx(async (c) => {
+  const importsEnabled = await tx(async (c) => {
     const lock = (
       await c.query("SELECT pg_try_advisory_xact_lock(15012) AS acquired")
     ).rows[0].acquired;
@@ -425,10 +425,13 @@ export async function tick(
     await expireLeases(c);
     await processOrders(c);
     await retention(c);
-    await c.query(
-      "INSERT INTO jobs(name,last_run_at) VALUES('maintenance',clock_timestamp()) ON CONFLICT(name) DO UPDATE SET last_run_at=clock_timestamp()",
-    );
+    return (await c.query(
+      `INSERT INTO jobs(name,last_run_at) VALUES('maintenance',clock_timestamp())
+       ON CONFLICT(name) DO UPDATE SET last_run_at=clock_timestamp()
+       RETURNING (SELECT chat_id IS NOT NULL FROM telegram_source) AS enabled`,
+    )).rows[0].enabled as boolean;
   });
   await sweepOrphanMedia();
   if (!options.skipOutbox) await processOutbox(options.deliver);
+  return importsEnabled;
 }

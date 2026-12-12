@@ -13,6 +13,9 @@ sharp.concurrency(1);
 // Files are replaced on rotation; don't retain native caches or stale file inputs.
 sharp.cache(false);
 export const widths = [240, 480, 960, 1600];
+export const maxPhotoBytes = 15 * 1024 * 1024;
+export const maxPhotoPixels = 40000000;
+export const maxPhotos = 12;
 
 // Duplicating a card must never send its images back through Sharp. Image files
 // are immutable after creation: rotation writes a new staged file and renames
@@ -70,7 +73,7 @@ async function writePhoto(
 ) {
   let metadata: Metadata;
   try {
-    metadata = await sharp(input, { limitInputPixels: 40000000 }).metadata();
+    metadata = await sharp(input, { limitInputPixels: maxPhotoPixels }).metadata();
   } catch {
     throw new AppError(
       422,
@@ -87,7 +90,7 @@ async function writePhoto(
   const stage = target + "-stage-" + randomUUID();
   await mkdir(stage, { recursive: true });
   try {
-    let image = sharp(input, { limitInputPixels: 40000000 }).rotate();
+    let image = sharp(input, { limitInputPixels: maxPhotoPixels }).rotate();
     if (rotation) image = image.rotate(rotation);
     const original = path.join(stage, "original.webp");
     const meta = await image
@@ -127,7 +130,7 @@ export async function registerMedia(app: FastifyInstance) {
     { config: { rateLimit: { max: 24, timeWindow: "1 minute" } } },
     async (req) => withPhotoProcessing(async () => {
       const file = await req.file({
-        limits: { fileSize: 15 * 1024 * 1024, files: 1, fields: 2 },
+        limits: { fileSize: maxPhotoBytes, files: 1, fields: 2 },
       });
       assert(file, 422, "FILE", "Выберите фотографию");
       const field = file.fields.itemId as { value?: unknown } | undefined;
@@ -181,7 +184,7 @@ export async function registerMedia(app: FastifyInstance) {
               [itemId],
             )
           ).rows[0].n;
-          assert(n < 12, 422, "PHOTO_COUNT", "Допускается до 12 фото вещи");
+          assert(n < maxPhotos, 422, "PHOTO_COUNT", "Допускается до 12 фото вещи");
           const variants = Object.fromEntries(
             widths.map((w) => [w, `/media/${id}/${w}`]),
           );

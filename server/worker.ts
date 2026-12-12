@@ -1,6 +1,8 @@
 import { tick } from "./jobs.js";
 import { exportShopEvents } from "./shop-analytics.js";
 import { pool } from "./db.js";
+import { importBatch } from "./telegram-import.js";
+let importing: Promise<void> | undefined;
 let stopping = false,
   waitTimer: ReturnType<typeof setTimeout> | undefined,
   releaseWait: (() => void) | undefined;
@@ -12,7 +14,12 @@ function stop() {
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, stop);
 while (!stopping) {
   try {
-    await tick();
+    const enabled = await tick();
+    if (enabled && !stopping && !importing) {
+      importing = importBatch(() => stopping)
+        .catch(() => console.error(JSON.stringify({ event: "telegram_import_deferred" })))
+        .finally(() => { importing = undefined; });
+    }
     await exportShopEvents().catch(() => console.error(JSON.stringify({ event: "analytics_export_deferred" })));
   } catch (e) {
     process.stderr.write(
@@ -31,4 +38,5 @@ while (!stopping) {
   releaseWait = undefined;
   waitTimer = undefined;
 }
+await importing;
 await pool.end();

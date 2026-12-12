@@ -94,6 +94,8 @@ test("configuration preview and unconfirmed apply make zero Telegram requests", 
   const log = t.mock.method(console, "log", () => {});
   await configureTelegram([], { APP_ORIGIN: origin });
   assert.match(log.mock.calls[0].arguments[0], /setMyCommands/);
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]).planned[0].allowed_updates,
+    ["message", "my_chat_member", "channel_post"]);
   await assert.rejects(configureTelegram(["--apply"], { APP_ORIGIN: origin }), /подтвердите точный домен/);
   assert.equal(fetch.mock.callCount(), 0);
 });

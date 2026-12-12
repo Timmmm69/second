@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { config } from "./config.js";
 import { encrypt } from "./crypto.js";
+import { channelPost, enqueuePost } from "./telegram-source.js";
 import type { ReplyKind } from "./telegram-messages.js";
 import { telegramUsername } from "../shared/telegram-launch.js";
 
@@ -10,6 +11,7 @@ const telegramId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const sender = z.object({ id: telegramId, is_bot: z.boolean().optional() });
 const chat = z.object({ id: z.number().int(), type: z.string() });
 export const telegramUpdate = z.object({
+  channel_post: channelPost.optional(),
   update_id: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   message: z.object({
     chat, from: sender.optional(), text: z.string().optional(),
@@ -39,6 +41,10 @@ async function channel(c: PoolClient, userId: number, updateId: number, state: "
 }
 
 export async function acceptTelegramUpdate(c: PoolClient, update: z.infer<typeof telegramUpdate>) {
+  if (update.channel_post) {
+    await enqueuePost(c, update.channel_post);
+    return null;
+  }
   const inserted = await c.query(
     "INSERT INTO telegram_updates(update_id) VALUES($1) ON CONFLICT DO NOTHING RETURNING update_id",
     [update.update_id],

@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { parseSizeInput, productColor, productSize } from "../shared/catalog-attributes.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -39,7 +40,7 @@ const itemInput = z
   })
   .strict();
 // Only draft writes accept null / empty merchandising fields; published items remain strict.
-const draftInput = itemInput.extend({
+export const draftInput = itemInput.extend({
   title: z.string().trim().max(180).nullable().optional(),
   category: z.string().trim().max(100).nullable().optional(),
   priceMinor: z.number().int().min(0).max(100000000).nullable().optional(),
@@ -66,6 +67,21 @@ export async function mapItem(row: any, staff = false) {
 }
 async function mapItems(rows: any[], staff = false) {
   if (!rows.length) return [];
+  const drafts = staff ? rows.filter(row => row.publication === "DRAFT").map(row => row.id) : [];
+  const sources = new Map<string, { url?: string; incomplete: boolean }>();
+  if (drafts.length) {
+    const imports = await pool.query(
+      "SELECT item_id,chat_id,username,message_id,incomplete FROM telegram_imports WHERE item_id=ANY($1::uuid[])",
+      [drafts],
+    );
+    for (const row of imports.rows) {
+      const channel = row.username && /^\w+$/.test(row.username) ? row.username
+        : /^-100\d+$/.test(row.chat_id) ? "c/" + row.chat_id.slice(4) : null;
+      sources.set(row.item_id, {
+        url: channel ? `https://t.me/${channel}/${row.message_id}` : undefined, incomplete: row.incomplete,
+      });
+    }
+  }
   const assets = (
     await pool.query(
       "SELECT item_id,id,width,height,variants,role,position FROM media_assets WHERE item_id=ANY($1::uuid[]) AND state='READY' ORDER BY item_id,position,created_at,id",
@@ -78,7 +94,10 @@ async function mapItems(rows: any[], staff = false) {
     media.push(asset);
     byItem.set(item_id, media);
   }
-  return rows.map((row) => itemWithMedia(row, byItem.get(row.id) ?? [], staff));
+  return rows.map((row) => ({
+    ...itemWithMedia(row, byItem.get(row.id) ?? [], staff),
+    ...(sources.has(row.id) ? { telegramSource: sources.get(row.id) } : {}),
+  }));
 }
 function itemWithMedia(row: any, assets: any[], staff: boolean) {
   return {
@@ -141,6 +160,22 @@ const catalogSize = `CASE
   WHEN i.attributes->>'sizeSystem' IN ('INT','RU')
     THEN regexp_replace(btrim(i.attributes->>'sizeLabel'), '[[:space:]]*/[[:space:]]*', '/', 'g')
   END`;
+
+export async function createDraft(c: PoolClient, actorId: string, b: z.infer<typeof draftInput>) {
+  if (b.category) await assertActiveCategory(c, b.category);
+  const row = (await c.query(
+    "INSERT INTO items(sku,title,description,category,price_minor,attributes,measurements,storage_location,has_defect,defect_description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
+    [
+      b.sku ?? "V-" + crypto.randomUUID().slice(0, 8).toUpperCase(),
+      nullableText(b.title), b.description ?? "", nullableText(b.category),
+      b.priceMinor ?? null, normalizeColor(b.attributes ?? {}), b.measurements ?? {},
+      b.storageLocation ?? "", b.hasDefect ?? false,
+      b.hasDefect ? (b.defectDescription ?? "").trim() : "",
+    ],
+  )).rows[0];
+  await audit(c, actorId, "ITEM_DRAFT_CREATE", "ITEM", row.id, {});
+  return row;
+}
 
 export async function registerCatalog(app: FastifyInstance) {
   app.get("/catalog/options", async () => {
@@ -508,18 +543,7 @@ export async function registerCatalog(app: FastifyInstance) {
   app.post("/staff/items/draft", async (req) => {
     const b = draftInput.parse(req.body ?? {});
     return idem(req.actor, req.headers["idempotency-key"], "items.draft.create", b, async (c) => {
-      if (b.category) await assertActiveCategory(c, b.category);
-      const row = (await c.query(
-        "INSERT INTO items(sku,title,description,category,price_minor,attributes,measurements,storage_location,has_defect,defect_description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
-        [
-          b.sku ?? "V-" + crypto.randomUUID().slice(0, 8).toUpperCase(),
-          nullableText(b.title), b.description ?? "", nullableText(b.category),
-          b.priceMinor ?? null, normalizeColor(b.attributes ?? {}), b.measurements ?? {},
-          b.storageLocation ?? "", b.hasDefect ?? false,
-          b.hasDefect ? (b.defectDescription ?? "").trim() : "",
-        ],
-      )).rows[0];
-      await audit(c, req.actor.id, "ITEM_DRAFT_CREATE", "ITEM", row.id, {});
+      const row = await createDraft(c, req.actor.id, b);
       return mapItem(row, true);
     });
   });

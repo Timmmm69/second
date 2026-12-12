@@ -16,6 +16,7 @@ import { authenticate, registerAuth } from "./auth.js";
 import { readItems, registerCatalog } from "./catalog.js";
 import { registerCategories } from "./categories.js";
 import { registerSettings } from "./settings.js";
+import { registerTelegramSource } from "./telegram-source.js";
 import { registerMedia, serveMedia } from "./media.js";
 import { registerShopAnalytics } from "./shop-analytics.js";
 import { registerOwnerAnalytics } from "./analytics-report.js";
@@ -185,6 +186,7 @@ export async function buildApp({ staticFiles = true } = {}) {
       await registerCatalog(api);
       await registerCheckoutData(api);
       await registerSettings(api);
+      registerTelegramSource(api);
       registerShopAnalytics(api);
       registerOwnerAnalytics(api);
       await registerMedia(api);

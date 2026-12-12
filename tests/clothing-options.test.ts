@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clothingBrands, clothingColors, russianCountries, canonicalChoice } from "../client/clothing-options.js";
+import { clothingBrands, clothingColors, russianCountries, canonicalChoice } from "../shared/clothing-options.js";
 
 test("Russian countries are alphabetized by localized label, searchable and unique", () => {
   const countries = russianCountries();

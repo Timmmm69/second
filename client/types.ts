@@ -14,6 +14,7 @@ export interface Media {
   position?: number;
 }
 export interface Item {
+  telegramSource?: { url?: string; incomplete: boolean };
   hasDefect?: boolean;
   defectDescription?: string;
   id: string;

@@ -1,7 +1,7 @@
 import { catalogAudiences, parseSizeInput, productColor, productSize } from "../shared/catalog-attributes.js";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { api, operationKey, readLocal, saveLocal } from "./api";
-import { clothingBrands, clothingColors, clothingSeasons, russianCountries, canonicalChoice } from "./clothing-options";
+import { clothingBrands, clothingColors, clothingSeasons, russianCountries, canonicalChoice } from "../shared/clothing-options";
 import { useApp } from "./context";
 import { OrderCard } from "./buyer";
 import { useMutation } from "./mutations";
@@ -405,6 +405,7 @@ function Items() {
                 <Photo media={item.media[0]} alt={item.title} />
                 <div>
                   <strong>{item.title || "Новая вещь"}</strong>
+                  {item.telegramSource && <p className="small-text">Из Telegram{item.telegramSource.incomplete && " · Не все фото загружены"}</p>}
                   <p className="muted">
                     {item.sku} · {item.storageLocation || "Место не задано"}
                   </p>
@@ -414,8 +415,10 @@ function Items() {
                     {statusNames[item.publication] || item.publication}
                   </p>
                 </div>
-                {!selecting && <Icon name="next" size={18} />}
+                {!selecting && !item.telegramSource?.url && <Icon name="next" size={18} />}
               </button>
+              {!selecting && item.telegramSource?.url &&
+                <a className="external-link" href={item.telegramSource.url} target="_blank" rel="noreferrer">Оригинал</a>}
             </div>
           ))}
         </div>
@@ -593,10 +596,11 @@ function ItemEditor({ id }: { id: string }) {
         measurements: item.measurements ?? {},
         storageLocation: item.storageLocation || "",
       });
-      setPrice(item.priceMissing ? "" : String(item.priceMinor / 100));
+      setPrice(item.priceMissing ? "" : item.telegramSource ? (item.priceMinor / 100).toFixed(2).replace(".", ",") : String(item.priceMinor / 100));
       setSize(editableSize(item));
       setEditVersion(item.version);
-      setMeasurementInputs(Object.fromEntries(Object.entries(item.measurements ?? {}).map(([key, value]) => [key, String(value / 10)])));
+      setMeasurementInputs(Object.fromEntries(Object.entries(item.measurements ?? {}).map(([key, value]) =>
+        [key, item.telegramSource ? String(value / 10).replace(".", ",") : String(value / 10)])));
       setDirty(false);
     }
   }, [item]);
@@ -844,6 +848,10 @@ function ItemEditor({ id }: { id: string }) {
         <p className="small-text">Перед дублированием сохраните или проверьте незавершённые изменения.</p>}
       <nav className="editor-shortcuts" aria-label="Разделы карточки"><a href="#editor-photos" onClick={e => { e.preventDefault(); document.getElementById("editor-photos")?.scrollIntoView(); }}>Фото</a><a href="#editor-basic" onClick={e => { e.preventDefault(); document.getElementById("editor-basic")?.scrollIntoView(); }}>Данные</a></nav>
       <p className="muted">Поля со * обязательны только при публикации. Черновик можно сохранить незаполненным.</p>
+      {item?.telegramSource && <div className="notice">
+        Из Telegram{item.telegramSource.url && <> · <a href={item.telegramSource.url} target="_blank" rel="noreferrer">Оригинал</a></>}
+        {item.telegramSource.incomplete && <p>Не все фото загружены. Сверьте карточку с постом.</p>}
+      </div>}
       <ErrorBox error={error} retry={reload} />
       {mutation.recovery}
       {backup && !dirty && <div className="notice">

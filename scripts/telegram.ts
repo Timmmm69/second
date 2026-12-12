@@ -2,7 +2,7 @@ import { pathToFileURL } from "node:url";
 import { botCommands, botProfile } from "../server/telegram-messages.js";
 import { telegramUsername } from "../shared/telegram-launch.js";
 
-const updates = ["message", "my_chat_member"];
+const updates = ["message", "my_chat_member", "channel_post"];
 
 /** Plain invocation is an offline preview. Inspection uses read-only Bot API methods. */
 export async function configureTelegram(

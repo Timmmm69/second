@@ -92,6 +92,48 @@ export default function Owner() {
     </div>
   );
 }
+type TelegramSource = { chatId: string | null; title: string | null; generation: string };
+function TelegramChannel() {
+  const [open, setOpen] = useState(false);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<unknown>();
+  const path = "/owner/telegram-channel";
+  const { data, setData, loading, error, reload } = useLoad<TelegramSource>(open ? path : null);
+  async function change(channel: string | null) {
+    if (busy || !data) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      setData(await command<TelegramSource>(path, { channel, generation: data.generation }, "PUT"));
+      setInput("");
+    } catch (e) { setFailure(e); }
+    finally { setBusy(false); }
+  }
+  return <section>
+    <details className="document" onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary>Telegram-канал</summary>
+      <div className="form-stack">
+        <p className="small-text">Новые посты об одной вещи попадут в «Вещи → Черновики». Публикация остаётся за сотрудником.</p>
+        {loading && <Loading />}
+        <ErrorBox error={failure || error} retry={() => { setFailure(null); reload(); }} />
+        {data && (data.chatId ? <>
+          <p role="status">Доступ проверен · {data.title} ({data.chatId})</p>
+          <p className="small-text">После отключения готовые черновики сохранятся. Незавершённый импорт остановится.</p>
+          <Button secondary disabled={busy} onClick={() => void change(null)}>Отключить канал</Button>
+        </> : <>
+          <p>Добавьте бота магазина в администраторы канала. Оставьте минимум прав, отключите публикацию и редактирование. Вы должны владеть каналом или иметь право публиковать посты.</p>
+          <Field label="Имя или ID канала" placeholder="@channel или -100…" value={input}
+            onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); void change(input.trim()); } }}
+            onChange={e => setInput(e.target.value)} />
+          <Button secondary disabled={busy || !input.trim()} onClick={() => void change(input.trim())}>
+            {busy ? "Проверяем доступ…" : "Подключить канал"}
+          </Button>
+        </>)}
+      </div>
+    </details>
+  </section>;
+}
 interface OwnerReport {
   days: 7 | 30;
   steps: Record<string, number>;
@@ -230,6 +272,7 @@ function StoreSettings() {
     >
       <ErrorBox error={error || saveError} />
       <Button secondary onClick={() => go("/about")}>Посмотреть страницу магазина</Button>
+      {!demo && <TelegramChannel />}
       {demo && <p className="small-text">Контакты поддержки в демо не публикуются. Редактируйте описание, график и покупательские условия, затем сохраните изменения.</p>}
       <section>
         <h2>Магазин и продавец</h2>
