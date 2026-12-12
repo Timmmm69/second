@@ -1,3 +1,5 @@
+import { alertMessage } from "./search-delivery.js";
+import type { TelegramMessage } from "./telegram-messages.js";
 import type { PoolClient } from "pg";
 import { atLocal, hoursFor, localDate, type Calendar } from "./calendar.js";
 import { config } from "./config.js";
@@ -51,6 +53,11 @@ export async function outboxMessage(c: PoolClient, row: OutgoingEvent) {
   if (hidden.has(type) || payload.variant === "buyer_partial" || type === "CALENDAR_CHANGED" && payload.variant === "checking")
     return skip("APP_ONLY");
   if (row.bot_channel === "blocked") return skip("BOT_BLOCKED");
+  if(type==="SEARCH_REPLY" || type==="SEARCH_ALERT") {
+    if(row.bot_channel!=="available") return skip("BOT_BLOCKED");
+    const message=type==="SEARCH_REPLY" ? (payload as {reply?:TelegramMessage}).reply : await alertMessage(c,row);
+    return message?{message,orderId}:skip("SEARCH_CHANGED");
+  }
   if (!reply && !row.allow_bot) return skip("CONTACT_PERMISSION_MISSING");
   if (owner && row.recipient_role !== "OWNER") return skip("STAFF_ACCESS_REVOKED");
   if (!reply && !owner && !reminder && !orderTypes.has(type)) return skip("UNKNOWN_EVENT");

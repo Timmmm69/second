@@ -2,6 +2,8 @@ import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { addDays, atLocal, localDate } from "./calendar.js";
+import { currentMatches, matchesRow } from "./searches.js";
+import { kinds, type Criteria } from "../shared/search.js";
 import { pool } from "./db.js";
 
 const period = z.object({ days: z.enum(["7", "30"]).default("7") });
@@ -67,6 +69,26 @@ export async function readOwnerAnalytics(
 export function registerOwnerAnalytics(app: FastifyInstance) {
   app.get("/owner/analytics", async (req) => {
     const { days } = period.parse(req.query);
-    return readOwnerAnalytics(pool, days === "7" ? 7 : 30);
+    const report=await readOwnerAnalytics(pool,days==="7"?7:30);
+    const searches=await pool.query<{criteria:Criteria;item_id:string|null}>(
+      "SELECT criteria,item_id FROM saved_searches s JOIN users u ON u.id=s.user_id WHERE active AND role='BUYER'");
+    const stock=searches.rows.length?await currentMatches(pool,{}):[];
+    const demand=new Map<string,number>();
+    for(const {criteria:q,item_id} of searches.rows) {
+      if(item_id || stock.some(i=>matchesRow(i,q))) continue;
+      for(const value of [...(q.kind??[]).filter(k=>kinds.includes(k)),
+          ...(q.sizeLabel??[]).filter(s=>/^(?:(?:EU|RU|US|W|до|от) )?[0-9XMLS–/]{1,10}$/.test(s)).map(s=>"Размер "+s)]) {
+        demand.set(value,(demand.get(value)??0)+1);
+      }
+    }
+    const popular=[...demand].sort((a,b)=>b[1]-a[1]).slice(0,8).map(([key,n])=>key+" × "+n);
+    const totals=(await pool.query(`SELECT count(DISTINCT e.id)::int sent,
+      count(DISTINCT e.id) FILTER(WHERE search_opened_at IS NOT NULL)::int opened,
+      count(DISTINCT o.id) FILTER(WHERE l.id IS NOT NULL)::int requests
+      FROM outbox_events e JOIN users u ON u.id=e.recipient_id AND u.role='BUYER'
+      LEFT JOIN orders o ON o.user_id=e.recipient_id AND o.created_at BETWEEN e.search_opened_at AND e.search_opened_at+interval '24 hours'
+      LEFT JOIN order_lines l ON l.order_id=o.id AND (e.payload->'items') ? l.item_id::text
+      WHERE e.event_type='SEARCH_ALERT' AND e.state='SENT' AND e.sent_at BETWEEN $1 AND now()`,[atLocal(report.firstDay,"00:00")])).rows[0];
+    return {...report,searches:{active:searches.rows.length,popular,...totals}};
   });
 }

@@ -349,7 +349,7 @@ export async function registerAuth(app: FastifyInstance) {
       );
       if (body.allowBot === false) await c.query(
         `UPDATE outbox_events SET state='SKIPPED',last_error='CONTACT_PERMISSION_MISSING'
-         WHERE recipient_id=$1 AND state='PENDING' AND left(event_type,10)<>'BOT_REPLY_'`,
+         WHERE recipient_id=$1 AND state='PENDING' AND left(event_type,10)<>'BOT_REPLY_' AND event_type NOT IN ('SEARCH_REPLY','SEARCH_ALERT')`,
         [req.actor.id],
       );
     });
@@ -382,6 +382,7 @@ export async function registerAuth(app: FastifyInstance) {
     if (replyId && config.botDeliveryMode === "live") void processOutbox(undefined, replyId).catch(() => {
       req.log.warn({ event: "bot_reply_wakeup_failed" }, "Bot reply will be retried by the worker");
     });
+    if(body.callback_query) return {method:"answerCallbackQuery",callback_query_id:body.callback_query.id};
     return { ok: true };
   });
 }

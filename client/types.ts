@@ -32,6 +32,7 @@ export interface Item {
   measurements?: Record<string, number>;
   media: Media[];
   available: boolean;
+  temporarilyBusy?:boolean;
   storageLocation?: string;
 }
 export interface Category {
@@ -227,24 +228,7 @@ export const statusNames: Record<string, string> = {
   RECEIVED: "Получено для осмотра",
   RESOLVED: "Решение принято",
 };
-export const measurementNames: Record<string, string> = {
-  chest: "Грудь, полуобхват",
-  waist: "Талия, полуобхват",
-  hips: "Бёдра, полуобхват",
-  length: "Длина",
-  sleeve: "Рукав",
-  inseam: "Шаговый шов",
-  rise: "Посадка",
-  width: "Ширина",
-  height: "Высота",
-  depth: "Глубина",
-  strap: "Длина ремня",
-  shoulders: "Плечи",
-  chestCircumference: "Обхват груди",
-  waistCircumference: "Обхват талии",
-  hipCircumference: "Обхват бёдер",
-  outseam: "Боковой (внешний) шов",
-};
+export { measurementNames } from "../shared/search.js";
 export const money = (n: number) =>
   new Intl.NumberFormat("ru-BY", {
     style: "currency",

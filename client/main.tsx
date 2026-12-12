@@ -800,6 +800,7 @@ function App() {
               Связаться с магазином
               <Icon name="next" />
             </button>
+            {import.meta.env.VITE_PUBLIC_DEMO!=="1" && <button onClick={() => go("/searches")}><Icon name="search" />Мои поиски<Icon name="next" /></button>}
             <button onClick={() => go("/events")}>
               <Icon name="bell" />
               Уведомления и контакты

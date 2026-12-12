@@ -83,7 +83,7 @@ test("catalog pagination/filters and staff visibility use one item and one media
     const response = await app.inject({ url, headers: staff ? { cookie } : {} });
     assert.equal(response.statusCode, 200, response.body);
     const queries = spy.mock.calls.map(call => String(call.arguments[0]));
-    assert.equal(queries.filter(sql => /FROM items i\b/.test(sql)).length, 1);
+    assert.equal(queries.filter(sql => /FROM (?:searchable_)?items i\b/.test(sql)).length, 1);
     assert.equal(queries.filter(sql => /FROM media_assets\b/.test(sql)).length, 1);
     return response.json();
   }
@@ -203,7 +203,7 @@ test("description is editable and omitted from catalog lists; availability is ba
   const check = await app.inject({ method: "POST", url: "/api/catalog/availability", payload: { itemIds: [id, itemIds[41]] } });
   assert.equal(check.statusCode, 200, check.body);
   assert.deepEqual(check.json().availableIds, [id]);
-  assert.equal(spy.mock.calls.filter(call => String(call.arguments[0]).includes("FROM items i WHERE i.id=ANY")).length, 1);
+  assert.equal(spy.mock.calls.filter(call => String(call.arguments[0]).includes("FROM searchable_items i WHERE i.id=ANY")).length, 1);
   spy.mock.restore();
   assert.equal((await app.inject({
     method: "PATCH", url: "/api/staff/items/" + id,
@@ -250,7 +250,7 @@ test("small catalog: inspect real search and options query plans without adding 
   spy.mock.restore();
   assert.equal(catalog.statusCode, 200, catalog.body);
   assert.equal(options.statusCode, 200, options.body);
-  const search = statements.find(call => call.sql.includes("FROM items i WHERE") && call.sql.includes("ORDER BY"));
+  const search = statements.find(call => call.sql.includes("FROM searchable_items i") && call.sql.includes("ORDER BY"));
   const facets = statements.find(call => call.sql.includes("array_agg(DISTINCT"));
   assert.ok(search, "capture actual catalog SQL");
   assert.ok(facets, "capture actual options SQL");

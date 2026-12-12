@@ -32,6 +32,7 @@ export function productSize(attributes?: Attributes) {
   if ((system === "INT" || system === "RU") && isLetterSize(label)) return label.replace(/\s/g, "").toUpperCase();
   if (system === "CM" && label) return `на ${label} см`;
   if (!label || system === "RU") return label;
+  if (system === "W") return "W " + label;
   if (system === "EU" || system === "US") return `${label} (${system})`;
   return `${label} (старая маркировка)`;
 }

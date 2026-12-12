@@ -1,3 +1,4 @@
+import { inferKind, inferColor, kinds } from "../shared/search.js";
 import { catalogAudiences, parseSizeInput, productColor, productSize } from "../shared/catalog-attributes.js";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { api, operationKey, readLocal, saveLocal } from "./api";
@@ -627,6 +628,8 @@ function ItemEditor({ id }: { id: string }) {
     setDirty(true);
   };
   const attributes = { ...form.attributes };
+  if (!attributes.kind && inferKind(form.title)) attributes.kind = inferKind(form.title)!;
+  if (!attributes.color && inferColor(form.title)) attributes.color = inferColor(form.title)!;
   if (showSize && !previousSize) {
     delete attributes.sizeSystem;
     delete attributes.sizeLabel;
@@ -1107,6 +1110,7 @@ function ItemEditor({ id }: { id: string }) {
         <fieldset><legend>Сведения с бирки</legend>
         <p className="small-text">Указывайте только известные сведения. Не заменяйте отсутствующую маркировку предположениями.</p>
         {([
+          ["kind", "Вид вещи", kinds],
           ["brand", "Бренд", clothingBrands],
           ["color", "Цвет", clothingColors],
           ["season", "Сезон", clothingSeasons],
@@ -1118,7 +1122,7 @@ function ItemEditor({ id }: { id: string }) {
             markEmpty={!(key === "color" && legacyColor)}
             searchPlaceholder={key === "origin" ? "Найти страну" : `Найти или указать ${label.toLocaleLowerCase("ru")}`}
             allowCustom
-            value={String(form.attributes[key] ?? "")}
+            value={String(form.attributes[key] || (key==="kind"?inferKind(form.title):key==="color"?inferColor(form.title):"") || "")}
             onValueChange={(value) => attr(key, canonicalChoice(value, suggestions))}
             options={[{ value: "", label: "Не указано" }, ...valueOptions(suggestions, String(form.attributes[key] ?? ""))]}
           />

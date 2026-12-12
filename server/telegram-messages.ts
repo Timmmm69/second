@@ -10,10 +10,12 @@ export const botCommands = [
   { command: "orders", description: "Мои заявки" },
   { command: "support", description: "Написать магазину" },
   { command: "notifications", description: "Уведомления в Telegram" },
+  { command: "find", description: "Найти вещь" },
+  { command: "searches", description: "Мои поиски" },
   { command: "help", description: "Помощь" },
 ] as const;
 
-type Button = { text: string } & ({ web_app: { url: string } } | { url: string });
+type Button = { text: string } & ({ web_app: { url: string } } | { url: string } | { callback_data:string });
 export type TelegramMessage = {
   text: string;
   parse_mode?: "HTML";
@@ -83,21 +85,23 @@ export function telegramMessages(origin: string, bot: string, contact?: string) 
     if (name === "support" && hasSupport) return { text: buttonText.support, url: `https://t.me/${support}` };
     return web(buttonText[name], id ? `${name}_${id}` : name);
   };
-  const menu = [[button("catalog")], [button("orders"), button("support")]];
+  const find = [{text:"Найти вещь",callback_data:"find"},{text:"Мои поиски",callback_data:"list"}];
+  const hint = "\n\nСкажите, что ищете, например «тренч 52» или «синие водолазки». Покажу, что есть сейчас, и бесплатно сообщу, когда появится подходящая вещь.";
+  const menu = [[button("catalog")], [button("orders"), button("support")],find];
   const message = (text: string, inline_keyboard: Button[][]): TelegramMessage => ({ text, reply_markup: { inline_keyboard } });
   return {
     reply(kind: ReplyKind, photo?: string): TelegramMessage {
       switch (kind) {
         case "WELCOME_FIRST":
           return {
-            ...message("Добро пожаловать в «Лучок»!\n\nВыбирайте вещи, бронируйте их на примерку или оформляйте доставку прямо в Telegram.\n\nЗдесь будут уведомления по вашим заявкам, если вы их включите.", menu),
+            ...message("Добро пожаловать в «Лучок»!\n\nВыбирайте вещи, бронируйте их на примерку или оформляйте доставку прямо в Telegram.\n\nЗдесь будут уведомления по вашим заявкам, если вы их включите."+hint, menu),
             ...(photo ? { photo_file_id: photo } : {}),
           };
-        case "WELCOME_RETURN": return message("Выберите вещи в магазине или откройте свои заявки.", menu);
+        case "WELCOME_RETURN": return message("Выберите вещи в магазине или откройте свои заявки."+hint, menu);
         case "HELP":
           return hasSupport
-            ? message("Вы можете открыть магазин, посмотреть свои заявки или написать нам. Бот присылает уведомления, а на вопросы отвечает сотрудник магазина.", menu)
-            : message(`Вы можете открыть магазин и посмотреть свои заявки. Бот присылает уведомления.\n\n${addresslessSupport}`, [[button("catalog")], [button("orders"), button("about")]]);
+            ? message("Вы можете открыть магазин, посмотреть свои заявки или написать нам. Бот присылает уведомления, а на вопросы отвечает сотрудник магазина."+hint, menu)
+            : message(`Вы можете открыть магазин и посмотреть свои заявки. Бот присылает уведомления.\n\n${addresslessSupport}`+hint, [[button("catalog")], [button("orders"), button("about")],find]);
         case "ORDERS": return message("Все ваши заявки находятся в магазине.", [[button("orders")]]);
         case "SUPPORT":
           return hasSupport

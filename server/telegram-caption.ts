@@ -1,18 +1,9 @@
+import { categories, measures } from "../shared/search.js";
 import { catalogAudiences, parseSizeInput, productColor } from "../shared/catalog-attributes.js";
 import { canonicalChoice, clothingBrands, clothingColors, clothingSeasons, russianCountries } from "../shared/clothing-options.js";
 
 const countries = russianCountries();
 const norm = (s: string) => s.trim().toLowerCase().replaceAll("ё", "е").replace(/\s+/g, " ");
-const categories: Record<string, string> = {
-  "Куртки": "куртка|пуховик|ветровка|парка|пальто|плащ|тренч|бомбер|дублёнка|шуба|жилет",
-  "Трикотаж": "джемпер|свитер|кардиган|водолазка|кофта|худи|толстовка|свитшот|пуловер",
-  "Рубашки": "рубашка|блузка|блуза",
-  "Футболки и топы": "футболка|топ|майка|лонгслив|поло",
-  "Брюки и джинсы": "брюки|джинсы|шорты|штаны|легинсы|джоггеры",
-  "Платья и юбки": "платье|юбка|сарафан",
-  "Сумки": "сумка|рюкзак|клатч",
-  "Аксессуары": "ремень|шарф|шапка|платок|кепка|перчатки|кошелёк",
-};
 const types = new Map(Object.entries(categories).flatMap(([name, words]) =>
   words.split("|").map(word => [norm(word), name] as const)));
 const product = new RegExp("(?<![а-яёa-z])(" + [...types.keys(),
@@ -22,17 +13,6 @@ const product = new RegExp("(?<![а-яёa-z])(" + [...types.keys(),
   "комплект", "халат", "блузон", "сандалии", "сумочка", "пончо", "безрукавка",
 ].join("|") + ")(?![а-яёa-z])", "giu");
 
-const measures: Record<string, string> = {
-  chest: "пог|полуобхват груди|ширина под мышками|ширина по груди",
-  waist: "пот|полуобхват талии|пояс", hips: "поб|полуобхват бедер",
-  chestCircumference: "ог|обхват груди", waistCircumference: "от|обхват талии",
-  hipCircumference: "об|обхват бедер", length: "длина изделия|длина по спинке|длина|ди",
-  sleeve: "длина рукава|рукав|др", shoulders: "ширина плеч|плечи",
-  inseam: "шаговый шов|внутренний шов|по внутреннему шву",
-  outseam: "боковой шов|внешний шов|по внешнему шву",
-  rise: "высота посадки|посадка", width: "ширина", height: "высота",
-  depth: "глубина", strap: "длина ремня|длина ручки",
-};
 const labels: Record<string, string> = {
   title: "название|наименование", description: "описание", article: "артикул|арт.|арт|sku|артикул поставщика",
   category: "категория", price: "цена|стоимость", size: "размер на бирке|размер|р-р|разм.|размер по бирке",

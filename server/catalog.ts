@@ -1,11 +1,13 @@
 import type { PoolClient } from "pg";
-import { parseSizeInput, productColor, productSize } from "../shared/catalog-attributes.js";
+import { productColor } from "../shared/catalog-attributes.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { config } from "./config.js";
 import { encrypt } from "./crypto.js";
+import { catalogCriteria } from "../shared/search.js";
+import { criteriaSchema, currentMatches, registerSearches, temporary } from "./searches.js";
 import { pool } from "./db.js";
 import { AppError, assert } from "./errors.js";
 import { lockItems, setPhysical, audit, idem } from "./inventory.js";
@@ -119,6 +121,7 @@ function itemWithMedia(row: any, assets: any[], staff: boolean) {
       ...m,
       url: m.variants["480"] ?? m.variants["240"],
     })),
+    temporarilyBusy: temporary({ ...row, available: row.physical === "AVAILABLE" && !row.claimed }) || undefined,
     available:
       row.publication === "PUBLISHED" &&
       row.physical === "AVAILABLE" &&
@@ -148,12 +151,6 @@ const catalogQuery = z.object({
   season: optionValues,
   sizeLabel: optionValues,
 }).catchall(z.string());
-const availableCatalog = [
-  "i.publication='PUBLISHED'",
-  "i.physical='AVAILABLE'",
-  "NOT EXISTS(SELECT 1 FROM inventory_claim c WHERE c.item_id=i.id AND (c.owner_type<>'CHECKOUT' OR c.expires_at>clock_timestamp()))",
-  "NOT EXISTS(SELECT 1 FROM operation_issues oi WHERE oi.item_id=i.id AND oi.state='OPEN' AND oi.kind IN ('NOT_FOUND','QUALITY','QUALITY_CHECK','INSPECTION','RETURN_INSPECTION'))",
-];
 const catalogSize = `CASE
   WHEN i.attributes->>'sizeSystem' = 'CM' AND btrim(i.attributes->>'sizeLabel') <> ''
     THEN 'на ' || btrim(i.attributes->>'sizeLabel') || ' см'
@@ -178,6 +175,7 @@ export async function createDraft(c: PoolClient, actorId: string, b: z.infer<typ
 }
 
 export async function registerCatalog(app: FastifyInstance) {
+  registerSearches(app);
   app.get("/catalog/options", async () => {
     const { rows: [options] } = await pool.query<Record<string, (string | null)[] | null>>(
       `SELECT array_agg(DISTINCT i.attributes->>'brand') AS brand,
@@ -185,7 +183,7 @@ export async function registerCatalog(app: FastifyInstance) {
               array_agg(DISTINCT i.attributes->>'material') AS material,
               array_agg(DISTINCT i.attributes->>'season') AS season,
               array_agg(DISTINCT ${catalogSize}) AS "sizeLabel"
-         FROM items i WHERE ${availableCatalog.join(" AND ")}`,
+         FROM searchable_items i`,
     );
     return Object.fromEntries(Object.entries(options).map(([key, raw]) => {
       const values = new Map<string, string>();
@@ -201,67 +199,23 @@ export async function registerCatalog(app: FastifyInstance) {
     const { itemIds } = z.object({ itemIds: z.array(z.uuid()).max(100) }).strict().parse(req.body);
     if (!itemIds.length) return { availableIds: [] };
     const { rows } = await pool.query<{ id: string }>(
-      `SELECT i.id FROM items i WHERE i.id=ANY($1::uuid[]) AND ${availableCatalog.join(" AND ")}`,
+      `SELECT i.id FROM searchable_items i WHERE i.id=ANY($1::uuid[])`,
       [itemIds],
     );
     return { availableIds: rows.map(({ id }) => id) };
   });
 
   app.get("/catalog", async (req) => {
-    const namedColor = "CASE WHEN btrim(i.attributes->>'color') !~* '(#|^[0-9a-f]{6}$|^[0-9a-f]{8}$)' THEN btrim(i.attributes->>'color') END";
-    const q = catalogQuery.parse(req.query),
-      where = [...availableCatalog],
-      params: any[] = [];
-    const add = (sql: string, value: any) => {
-      params.push(value);
-      where.push(sql.replace("?", `$${params.length}`));
-    };
-    if (q.q)
-      add(
-        `lower(regexp_replace(concat_ws(' ',i.title,i.sku,i.attributes->>'brand',${namedColor}),'\\s+',' ','g')) LIKE ?`,
-        "%" + q.q.toLowerCase().trim().replace(/\s+/g, " ") + "%",
-      );
-    const categories = (Array.isArray(q.category) ? q.category : [q.category ?? ""])
-      .map((value) => value.trim()).filter(Boolean);
-    if (categories.length) add("i.category=ANY(?::text[])", [...new Set(categories)]);
-    const audiences = (Array.isArray(q.audience) ? q.audience : [q.audience ?? ""])
-      .map((value) => value.trim().toLowerCase()).filter(Boolean);
-    // A unisex item is included when either adult audience is selected.
-    if (audiences.includes("женское") || audiences.includes("мужское")) audiences.push("унисекс");
-    if (audiences.length) add("lower(i.attributes->>'audience')=ANY(?::text[])", [...new Set(audiences)]);
-    for (const key of ["brand", "material", "season", "color", "sizeLabel"] as const) {
-      const raw = q[key];
-      const values = (Array.isArray(raw) ? raw : [raw ?? ""])
-        .map((value) => {
-          const size = key === "sizeLabel" ? parseSizeInput(value) : null;
-          return (size ? productSize(size) : value.trim()).toLowerCase();
-        }).filter(Boolean);
-      if (!values.length) continue;
-      const field = key === "color" ? namedColor : key === "sizeLabel" ? catalogSize : `btrim(i.attributes->>'${key}')`;
-      add(`lower(${field})=ANY(?::text[])`, values);
+    const q = catalogQuery.parse(req.query);
+    let criteria=catalogCriteria(q,true);
+    if(q.criteria) {
+      try { criteria=criteriaSchema.parse(JSON.parse(q.criteria)); }
+      catch { throw new AppError(422,"SEARCH","Проверьте условия поиска"); }
     }
-    for (const [key, op] of [
-      ["minPrice", ">="],
-      ["maxPrice", "<="],
-    ] as const) {
-      if (q[key]) {
-        const val = Number(q[key]);
-        assert(
-          Number.isFinite(val) && val >= 0,
-          422,
-          "FILTER",
-          "Укажите корректный диапазон",
-        );
-        add(`i.price_minor${op}?`, val);
-      }
-    }
-    if (q.minPrice && q.maxPrice)
-      assert(
-        +q.minPrice <= +q.maxPrice,
-        422,
-        "FILTER",
-        "Минимальная цена больше максимальной",
-      );
+    const idsFilter = q.ids ? z.array(z.uuid()).max(500).parse(q.ids.split(",")) : undefined;
+    for (const value of [q.minPrice,q.maxPrice]) if(value)
+      assert(Number.isFinite(+value) && +value>=0,422,"FILTER","Укажите корректный диапазон");
+    if(q.minPrice && q.maxPrice) assert(+q.minPrice<=+q.maxPrice,422,"FILTER","Минимальная цена больше максимальной");
     // Cursor is an opaque offset scoped to currently applied query; stock always comes from PostgreSQL.
     const offset = q.cursor
       ? Number(Buffer.from(q.cursor, "base64url").toString())
@@ -279,11 +233,7 @@ export async function registerCatalog(app: FastifyInstance) {
           ? "i.price_minor DESC,i.id"
           : "i.created_at DESC,i.id";
     const limit = q.limit;
-    const { rows } = await pool.query(
-      `SELECT i.id,i.sku,i.title,i.category,i.price_minor,i.publication,i.physical,i.version,i.has_defect,i.defect_description,i.attributes,i.measurements
-         FROM items i WHERE ${where.join(" AND ")} ORDER BY ${sort} LIMIT $${params.length + 1} OFFSET ${offset}`,
-      [...params, limit + 1],
-    );
+    const rows = await currentMatches(pool,criteria,sort,offset,limit+1,idsFilter);
     return {
       items: await mapItems(rows.slice(0, limit)),
       nextCursor:

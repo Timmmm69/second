@@ -153,6 +153,7 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
           <strong>Сдача почте до {date(order.dispatchDeadline)}</strong>
         )}
         <p className="muted">{next[order.status]}</p>
+        {order.status==="FULFILLED" && import.meta.env.VITE_PUBLIC_DEMO!=="1" && <Button secondary onClick={()=>go("/searches")}>Нашли вещь? Завершить поиск</Button>}
       </section>
       {justCreated && <BotNotifications firstOrderId={id} />}
       <ErrorBox error={error || actionError} retry={reload} />

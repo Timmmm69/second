@@ -1,3 +1,5 @@
+import { catalogCriteria } from "../shared/search.js";
+import { Notice, Searches, SearchOffer, Unavailable } from "./searches";
 import { catalogAudiences, productColor, productSize } from "../shared/catalog-attributes.js";
 import { lazy, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, useSyncExternalStore, type FormEvent } from "react";
 import { SEARCH_DEBOUNCE_MS, shouldApplyCatalogSearch } from "./catalog-search";
@@ -83,6 +85,8 @@ export default function Buyer() {
   if (path === "/orders") return <Orders />;
   if (path === "/about") return <About />;
   if (path === "/support") return <Support />;
+  if(path==="/searches" || path==="/searches/new") return <Searches key={path} create={path.endsWith("/new")}/>;
+  if(path.startsWith("/notice/")) return <Notice key={path} id={path.split("/")[2]} renderItem={id=><ItemPage id={id} fresh/>}/>;
   if (path === "/events") return <Events />;
   if (path === "/invite") return <Invite />;
   return <Catalog />;
@@ -324,17 +328,12 @@ function Catalog() {
   const appliedCount = Object.entries(filters).filter(
     ([key, value]) => !["q", "sort"].includes(key) && (Array.isArray(value) ? value.length : value),
   ).length;
-  // Relax the most restrictive active constraint first, without a separate recommendations request.
-  const relaxKey = (["q", "sizeLabel", "category", "audience", "brand", "color", "material", "season", "minPrice", "maxPrice"] as const)
-    .find((key) => {
-      const value = filters[key];
-      return Array.isArray(value) ? value.length > 0 : Boolean(value);
-    });
-  const relaxFilter = () => {
-    if (!relaxKey) return;
+  const criteria=useMemo(()=>catalogCriteria(filters),[filters]);
+  const hasConditions=Object.keys(criteria).length>0;
+  const clearSearch=()=>{
+    setQ("");
     setCursor("");
-    if (relaxKey === "q") setQ("");
-    setFilters((previous) => ({ ...previous, [relaxKey]: undefined }));
+    setFilters({sort:"new"});
     tapFeedback("selection");
   };
   return (
@@ -425,23 +424,13 @@ function Catalog() {
       <p className="sr-only" aria-live="polite">
         {loading ? "Ищем вещи" : `Показано вещей: ${items.length}`}
       </p>
+      {currentPage && !error && (!loading || items.length>0) && !shouldApplyCatalogSearch(filters.q,q) && import.meta.env.VITE_PUBLIC_DEMO!=="1" &&
+        <SearchOffer key={filterKey} q={criteria} empty={!items.length} clear={clearSearch}/>}
       {loading && !items.length ? (
         <Loading cards />
       ) : !items.length && !error ? (
-        <Empty
-          title="Пока ничего не нашли"
-          action={<div className="button-stack">
-            {relaxKey && <Button onClick={relaxFilter}>
-              {relaxKey === "q" ? "Убрать поисковый запрос" : "Ослабить один фильтр"}
-            </Button>}
-            <Button secondary onClick={() => {
-              setQ("");
-              setCursor("");
-              setFilters({ sort: "new" });
-              tapFeedback("selection");
-            }}>Показать все вещи</Button>
-          </div>}
-        >
+        hasConditions && import.meta.env.VITE_PUBLIC_DEMO!=="1" ? null :
+        <Empty title="Пока ничего не нашли" action={<Button secondary onClick={clearSearch}>Показать все вещи</Button>}>
           Попробуйте ослабить условие поиска.
         </Empty>
       ) : (
@@ -620,7 +609,7 @@ function CatalogProductCard({ item, categoryName, priority, loadPhoto, onOpen, s
   </article>;
 }
 
-function ItemPage({ id }: { id: string }) {
+function ItemPage({ id,fresh }: { id: string; fresh?:boolean }) {
   useLayoutEffect(() => {
     // A keyed item mounts once per route. Reset before paint, never on API or photo updates.
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -628,6 +617,7 @@ function ItemPage({ id }: { id: string }) {
   const { go, authLoading, selectionIds, setSelection, settings, toast, track } = useApp();
   const [catalogItem] = useState(() => catalogCache?.items.find((item) => item.id === id));
   const [cachedDetail] = useState(() => {
+    if(fresh) return;
     const cached = itemDetails.get(id);
     return cached && Date.now() - cached.receivedAt < detailFreshFor ? cached.item : undefined;
   });
@@ -848,15 +838,7 @@ function ItemPage({ id }: { id: string }) {
               <Icon name="message" size={18} /> Спросить о вещи
             </Button>
           </div>
-          {confirmed && !confirmed.available && (
-            <div className="notice">
-              <strong>Сейчас недоступно</strong>
-              <p>
-                Эту вещь уже закрепили или сняли с продажи. Выберите другую в
-                каталоге.
-              </p>
-            </div>
-          )}
+          {confirmed && !confirmed.available && <Unavailable item={confirmed}/>}
           {item.description && (
             <section className="detail-section">
               <h2>Описание</h2>

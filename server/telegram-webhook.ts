@@ -1,3 +1,4 @@
+import { searchDialog } from "./search-dialog.js";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -11,6 +12,7 @@ const telegramId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const sender = z.object({ id: telegramId, is_bot: z.boolean().optional() });
 const chat = z.object({ id: z.number().int(), type: z.string() });
 export const telegramUpdate = z.object({
+  callback_query:z.object({id:z.string().max(200),from:sender,data:z.string().max(64).optional(),message:z.object({chat}).optional()}).optional(),
   channel_post: channelPost.optional(),
   update_id: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   message: z.object({
@@ -60,6 +62,14 @@ export async function acceptTelegramUpdate(c: PoolClient, update: z.infer<typeof
     ) await channel(c, membership.chat.id, update.update_id, member.status === "kicked" ? "blocked" : "available");
     return null;
   }
+  const callback=update.callback_query;
+  if(callback) {
+    const from=callback.from;
+    if(from.is_bot || callback.message?.chat.type!=="private" || callback.message.chat.id!==from.id || !callback.data) return null;
+    const user=(await c.query("SELECT id,bot_channel FROM users WHERE telegram_id=$1 FOR UPDATE",[from.id])).rows[0];
+    if(!user || user.bot_channel!=="available") return null;
+    return searchDialog(c,user.id,update.update_id,"",callback.data);
+  }
   const message = update.message;
   const from = message?.from;
   if (!message || !from || from.is_bot || message.chat.type !== "private" || message.chat.id !== from.id)
@@ -86,6 +96,10 @@ export async function acceptTelegramUpdate(c: PoolClient, update: z.infer<typeof
   const user = (await c.query(
     "SELECT id,bot_started_at FROM users WHERE telegram_id=$1 FOR UPDATE", [from.id],
   )).rows[0];
+  if(message.text && (!command || ["find","searches"].includes(command))) {
+    const response=await searchDialog(c,user.id,update.update_id,command?"/"+command:message.text.trim());
+    if(response) return response;
+  } else if(command) await c.query("DELETE FROM search_dialogs WHERE user_id=$1",[user.id]);
   const kind: ReplyKind = isStart ? user.bot_started_at ? "WELCOME_RETURN" : "WELCOME_FIRST" : reply ?? "AUTO";
   // The user row is locked above. Accept at most one command per window, without
   // extending the window on repeats. The update ID, cooldown and reply commit together.

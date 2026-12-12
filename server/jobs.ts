@@ -7,6 +7,7 @@ import { expireOrder, getSettings } from "./orders.js";
 import { lockItems, releaseClaims, issue, event } from "./inventory.js";
 import { localDate, atLocal } from "./calendar.js";
 import { decrypt } from "./crypto.js";
+import { quiet, scheduleSearches, finishWatches } from "./search-delivery.js";
 import { outboxMessage, pickupReminderDue, type OutgoingEvent } from "./telegram-outbox.js";
 import type { TelegramMessage } from "./telegram-messages.js";
 
@@ -244,6 +245,10 @@ async function retention(c: PoolClient) {
     await c.query("INSERT INTO recipient_profiles(user_id,value_enc,enabled) VALUES($1,NULL,false) ON CONFLICT(user_id) DO UPDATE SET value_enc=NULL,enabled=false,version=recipient_profiles.version+1,updated_at=now()", [request.user_id]);
     await c.query("UPDATE users SET contact_phone_enc=NULL,contact_phone_at=NULL WHERE id=$1", [request.user_id]);
     await c.query("DELETE FROM selections WHERE user_id=$1", [request.user_id]);
+    await c.query("DELETE FROM saved_searches WHERE user_id=$1",[request.user_id]);
+    await c.query("DELETE FROM search_dialogs WHERE user_id=$1",[request.user_id]);
+    await c.query("DELETE FROM delivery_attempts WHERE event_id IN (SELECT id FROM outbox_events WHERE recipient_id=$1 AND event_type IN ('SEARCH_ALERT','SEARCH_REPLY'))",[request.user_id]);
+    await c.query("DELETE FROM outbox_events WHERE recipient_id=$1 AND event_type IN ('SEARCH_ALERT','SEARCH_REPLY')",[request.user_id]);
     if (hasOpen) {
       await c.query(
         "UPDATE deletion_requests SET status='RESTRICTED',reason='Сохраняются данные, необходимые для открытого исполнения/возврата; черновики удалены' WHERE id=$1",
@@ -343,21 +348,24 @@ async function scrubOperationContacts(
   }
 }
 import { encrypt as encryptResult } from "./crypto.js";
-export async function processOutbox(deliver: Delivery = telegramDelivery, replyId?: string) {
+export async function processOutbox(deliver: Delivery = telegramDelivery, replyId?: string, now?:Date, lane: 'all'|'alerts'|'regular'='all') {
+  let alerts=0;
   for (let i = 0; i < (replyId ? 1 : 40); i++) {
     const row = await tx(async c => {
       const value = (await c.query<OutgoingEvent>(
         `SELECT e.*,u.telegram_id,u.role AS recipient_role,u.allow_bot,u.bot_channel,u.bot_channel_update_id
          FROM outbox_events e JOIN users u ON u.id=e.recipient_id
-         WHERE ($1::uuid IS NULL OR e.id=$1) AND
+         WHERE ($1::uuid IS NULL OR e.id=$1) AND ($2 OR e.event_type<>'SEARCH_ALERT') AND ($3 OR e.event_type='SEARCH_ALERT') AND
            ((e.state='PENDING' AND e.available_at<=clock_timestamp()) OR
             (e.state='PROCESSING' AND e.locked_until<=clock_timestamp()))
-         ORDER BY e.available_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`,
-        [replyId ?? null],
+         ORDER BY (e.event_type='SEARCH_ALERT'),e.available_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`,
+        [replyId ?? null,lane!=="regular" && !quiet(now??new Date()) && (lane==="alerts"||alerts<6),lane!=="alerts"],
       )).rows[0];
       if (!value) return null;
       const outgoing = await outboxMessage(c, value);
+      if(value.event_type==='SEARCH_ALERT') alerts++;
       if (!outgoing.message) {
+        if(value.event_type==='SEARCH_ALERT') await finishWatches(c,value.id,false);
         await c.query(
           "UPDATE outbox_events SET state='SKIPPED',last_error=$2,locked_until=NULL WHERE id=$1",
           [value.id, outgoing.reason],
@@ -387,19 +395,20 @@ export async function processOutbox(deliver: Delivery = telegramDelivery, replyI
           result.ok ? null : result.error ?? "TELEGRAM_ERROR", result.messageId ?? null],
       );
       if (!update.rowCount) return;
+      if(row.event_type==='SEARCH_ALERT' && result.ok) await finishWatches(c,row.id,true);
       await c.query("INSERT INTO delivery_attempts(event_id,result) VALUES($1,$2)",
         [row.id, result.ok ? "OK" : String(result.error ?? result.status ?? "NETWORK_ERROR")]);
       if (!result.ok && result.status === 403) await c.query(
         "UPDATE users SET bot_channel='blocked' WHERE id=$1 AND bot_channel_update_id IS NOT DISTINCT FROM $2::bigint",
         [row.recipient_id, row.bot_channel_update_id],
       );
-      if (!result.ok && permanent && (result.status !== 403 || row.recipient_role === "OWNER"))
+      if (!result.ok && permanent && !row.event_type.startsWith("SEARCH_") && (result.status !== 403 || row.recipient_role === "OWNER"))
         await issue(c, row.id, "NOTIFICATION_FAILED", "Служебное сообщение не доставлено. Проверьте канал связи", row.orderId);
     });
   }
 }
 export async function tick(
-  options: { deliver?: Delivery; skipOutbox?: boolean } = {},
+  options: { deliver?: Delivery; skipOutbox?: boolean; separateSearches?:boolean } = {},
 ) {
   const importsEnabled = await tx(async (c) => {
     const lock = (
@@ -432,6 +441,7 @@ export async function tick(
     )).rows[0].enabled as boolean;
   });
   await sweepOrphanMedia();
-  if (!options.skipOutbox) await processOutbox(options.deliver);
+  if(!options.separateSearches) await tx(c=>scheduleSearches(c));
+  if (!options.skipOutbox) await processOutbox(options.deliver,undefined,undefined,options.separateSearches?"regular":"all");
   return importsEnabled;
 }

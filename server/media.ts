@@ -363,7 +363,7 @@ export async function registerMedia(app: FastifyInstance) {
 export async function serveMedia(app: FastifyInstance) {
   app.get("/media/:id/:width", async (req, reply) => {
     const { id, width } = z
-      .object({ id: z.uuid(), width: z.enum(["240", "480", "960", "1600"]) })
+      .object({ id: z.uuid(), width: z.enum(["240", "480", "960", "1600", "480.jpg"]) })
       .parse(req.params);
     const a = (
       await pool.query(
@@ -400,7 +400,7 @@ export async function serveMedia(app: FastifyInstance) {
       "Cache-Control",
       publicPhoto ? "public, max-age=15" : "private, no-store",
     );
-    const file = await openMedia(path.join(config.mediaDir, id, width + ".webp"));
+    const file = await openMedia(path.join(config.mediaDir, id, (width === "480.jpg" ? "480" : width) + ".webp"));
     try {
       if (publicPhoto) {
         // fstat the descriptor, not the pathname: validator and bytes refer to
@@ -418,6 +418,12 @@ export async function serveMedia(app: FastifyInstance) {
           await file.close();
           return reply.code(304).send();
         }
+      }
+      if (width === "480.jpg") {
+        // Telegram sendPhoto needs a photo rather than a WebP sticker.
+        const bytes = await file.readFile();
+        await file.close();
+        return reply.type("image/jpeg").send(await sharp(bytes).jpeg().toBuffer());
       }
       reply.type("image/webp");
       return file.createReadStream();

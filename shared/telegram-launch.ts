@@ -1,5 +1,5 @@
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const entityTarget = new RegExp(`^(order|pickup|changes|tracking|return|item|staff_order)_(${uuid})$`, "i");
+const entityTarget = new RegExp(`^(order|pickup|changes|tracking|return|item|notice|staff_order)_(${uuid})$`, "i");
 const destinations = new Map([
   ["", "/catalog"], ["catalog", "/catalog"], ["orders", "/orders"],
   ["about", "/about"], ["support", "/support"], ["events", "/events"],
@@ -13,6 +13,7 @@ export function launchPath(target: string) {
   if (!match) return null;
   const [, kind, id] = match;
   switch (kind.toLowerCase()) {
+    case "notice": return `/notice/${id.toLowerCase()}`;
     case "item": return `/items/${id.toLowerCase()}`;
     case "staff_order": return `/staff/orders/${id.toLowerCase()}`;
     case "order": return `/orders/${id.toLowerCase()}`;

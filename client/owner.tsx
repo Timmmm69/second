@@ -135,6 +135,7 @@ function TelegramChannel() {
   </section>;
 }
 interface OwnerReport {
+  searches?:{active:number;popular:string[];sent:number;opened:number;requests:number};
   days: 7 | 30;
   steps: Record<string, number>;
   sources: Record<string, number>;
@@ -186,6 +187,12 @@ function OwnerAnalytics() {
     {loading ? <Loading /> : !error && data?.days === days && <>
       <p className="small-text">{data.firstDay.split("-").reverse().join(".")} – {data.lastDay.split("-").reverse().join(".")}</p>
       <section className="detail-section">
+        {data.searches && <>
+          <h3>Мои поиски · {data.searches.active} активных</h3>
+          <p>Сейчас без совпадений — {data.searches.popular.join(", ")||"нет данных"}</p>
+          <p>Сообщений — {data.searches.sent} · Переходов — {data.searches.opened} · Заявок — {data.searches.requests}</p>
+          <p className="small-text">Переходы с согласия покупателя. Заявки на вещи из сообщения в течение суток после перехода.</p>
+        </>}
         <h3>Новые заявки · {data.orders}</h3>
         <Summary label="Уникальных покупателей с заявкой">{data.buyers}</Summary>
         <Summary label="Бронь с примеркой">{data.pickupOrders}</Summary>
