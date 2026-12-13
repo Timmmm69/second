@@ -86,7 +86,7 @@ async function mapItems(rows: any[], staff = false) {
   }
   const assets = (
     await pool.query(
-      "SELECT item_id,id,width,height,variants,role,position FROM media_assets WHERE item_id=ANY($1::uuid[]) AND state='READY' ORDER BY item_id,position,created_at,id",
+      "SELECT item_id,id,width,height,variants,role,position,frame FROM media_assets WHERE item_id=ANY($1::uuid[]) AND state='READY' ORDER BY item_id,position,created_at,id",
       [rows.map((row) => row.id)],
     )
   ).rows;
@@ -465,11 +465,11 @@ export async function registerCatalog(app: FastifyInstance) {
             ]));
             const photo = (await c.query(
               `INSERT INTO media_assets(
-                  id,item_id,original_key,checksum,mime,width,height,variants,position,role
-                ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+                  id,item_id,original_key,checksum,mime,width,height,variants,position,role,frame
+                ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
               [
                 newId, copy.id, newId + "/original.webp", media.checksum,
-                media.mime, media.width, media.height, variants, position, media.role,
+                media.mime, media.width, media.height, variants, position, media.role, media.frame,
               ],
             )).rows[0];
             copiedMedia.push(photo);

@@ -1585,6 +1585,25 @@ textarea.field-control {
 .media-tile[draggable="true"]:active { cursor: grabbing; }
 .photo-order-badge { display: block; font-size: .75rem; color: var(--mute); padding: 4px 3px 7px; font-variant-numeric: tabular-nums; }
 .photo-order-badge.cover { color: var(--ink); font-weight: 700; }
+.frame-tile { position: relative; }
+.frame-open { position: absolute; inset: 0; border-radius: 16px; }
+.frame-tile .photo-retry { position: relative; z-index: 1; }
+.frame-open > span {
+  position: absolute; bottom: 6px; right: 6px; padding: 5px 10px; border-radius: 20px;
+  background: #000a; color: white; font-size: .8125rem; font-weight: 600;
+}
+.frame-preview {
+  width: min(100%, 35dvh, 340px); margin: 0 auto; cursor: grab;
+  touch-action: none; user-select: none; outline-offset: 3px;
+}
+.frame-preview:active { cursor: grabbing; }
+.frame-preview img { pointer-events: none; }
+.frame-preview + .frame-hint { text-align: center; margin: 8px 0 0; }
+.frame-controls { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
+.frame-controls button { font-size: 1.625rem; }
+.frame-modes { display: flex; gap: 4px; background: #f1f1f1; border-radius: 14px; padding: 4px; }
+.frame-modes button { flex: 1; min-height: 40px; font-size: .875rem; border-radius: 11px; }
+.frame-modes button[aria-pressed="true"] { background: white; box-shadow: 0 1px 4px #0002; font-weight: 600; }
 .photo-actions { display: flex; align-items: center; justify-content: space-between; gap: 1px; margin-top: 5px; }
 .photo-actions .icon-button { font-size: 1.4rem; min-width: 36px; min-height: 38px; padding: 6px; }
 @media (pointer: coarse) { .media-tile { touch-action: pan-y; } }

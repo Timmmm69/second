@@ -40,6 +40,20 @@ async function editorFixture(page: Page, browserName: string, firstUpload?: Prom
     saved.media = [...saved.media, media];
     await respond(route, media);
   });
+  await page.route("**/api/staff/media/mobile-photo-1", async (route) => {
+    const { frame, rotation } = route.request().postDataJSON();
+    const media = saved!.media[0];
+    if (rotation) {
+      expect(rotation).toBe(90);
+      media.url = "/media/rotated.svg";
+    }
+    media.frame = frame;
+    await respond(route, media);
+  });
+  await page.route("**/media/rotated.svg", route => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="#9bbaa5"/></svg>',
+  }));
   await page.route(/\/api\/staff\/items\/[a-f0-9-]+\/media-order$/, async (route) => {
     const body = route.request().postDataJSON();
     if (!saved) throw new Error("Missing draft");
@@ -114,6 +128,43 @@ test("staff can select six photos first on iOS/Android and reorder without disru
   await expect(size).toHaveValue("110,5 см");
   expect(mock.mobile.pageErrors).toEqual([]);
   expect(mock.mobile.unexpectedRequests.filter((url) => !url.startsWith("blob:"))).toEqual([]);
+});
+
+test("catalog framing survives rotation and reload, closing discards changes", async ({ page, browserName }) => {
+  const mock = await editorFixture(page, browserName);
+  await page.goto("/#/staff/items/new");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "photo.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO8B4goAAAAASUVORK5CYII=", "base64"),
+  });
+  const open = page.getByRole("button", { name: "Настроить кадр фото 1" });
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "Фото в каталоге" });
+  const save = dialog.getByText("Сохранить фото");
+  await expect(save).toBeEnabled();
+  await dialog.getByLabel("Повернуть вправо").click();
+  await expect(dialog.getByText("Целиком")).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByText("Заполнить").click();
+  const preview = dialog.locator(".frame-preview");
+  const area = (await preview.boundingBox())!;
+  await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width * 0.7, area.y + area.height / 2);
+  await page.mouse.up();
+  const image = preview.locator("img");
+  await expect.poll(() => image.evaluate(el => parseFloat(el.style.left))).toBeGreaterThan(60);
+  const left = await image.evaluate(el => el.style.left);
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  await page.reload();
+  const thumbnail = page.getByRole("img", { name: "Фото 1", exact: true });
+  await expect(thumbnail).toHaveAttribute("src", "/media/rotated.svg");
+  await open.click();
+  await expect.poll(() => image.evaluate(el => el.style.left)).toBe(left);
+  await dialog.getByText("Целиком").click();
+  await dialog.getByLabel("Закрыть").click();
+  await expect.poll(() => thumbnail.evaluate(el => el.style.left)).toBe(left);
+  expect(mock.mobile.pageErrors).toEqual([]);
 });
 
 test("empty draft can be saved and measured; color accepts free text and keyboard does not switch routes", async ({ page, browserName }) => {

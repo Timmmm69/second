@@ -4,10 +4,16 @@ export interface User {
   telegramId: string;
   role: Role;
 }
+export interface PhotoFrame {
+  zoom: number;
+  x: number;
+  y: number;
+}
 export interface Media {
   id: string;
   url: string;
   variants?: Record<string, string>;
+  frame?: PhotoFrame | null;
   width?: number;
   height?: number;
   role?: string;

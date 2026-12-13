@@ -6,6 +6,7 @@ import { clothingBrands, clothingColors, clothingSeasons, russianCountries, cano
 import { useApp } from "./context";
 import { OrderCard } from "./buyer";
 import { useMutation } from "./mutations";
+import { PhotoEditor } from "./photo-editor";
 import { tg, openTelegram } from "./telegram";
 import { startVisibleQueuePolling } from "./queue-poll";
 import {
@@ -538,6 +539,7 @@ function ItemEditor({ id }: { id: string }) {
     [uploadedCount, setUploadedCount] = useState(0),
     [dropActive, setDropActive] = useState(false),
     [mediaBusy, setMediaBusy] = useState(false),
+    [editingPhoto, setEditingPhoto] = useState<Media | null>(null),
     [measurementGroup, setMeasurementGroup] = useState<"base" | "top" | "bottom">("base"),
     [measurementInputs, setMeasurementInputs] = useState<Record<string, string>>(incoming?.backup.measurementInputs ?? {}),
     [previewUrls, setPreviewUrls] = useState<string[]>([]);
@@ -584,7 +586,7 @@ function ItemEditor({ id }: { id: string }) {
   const legacyColor = previousColor && !productColor(previousColor) ? String(previousColor) : "";
   useEffect(() => {
     // Refreshing media must never overwrite edits made while uploading.
-    if (item && !dirty) {
+    if (item && !dirty && !uploading) {
       setForm({
         hasDefect: item.hasDefect ?? false,
         defectDescription: item.defectDescription ?? "",
@@ -806,7 +808,9 @@ function ItemEditor({ id }: { id: string }) {
     body: Record<string, unknown>,
     method = "PATCH",
   ) => {
-    await mutation.run(`/staff/media/${media.id}`, body, method);
+    const saved = await mutation.run(`/staff/media/${media.id}`, body, method);
+    if (!saved) return;
+    setEditingPhoto(null);
     reload();
   };
   if (loading && !item) return <Loading />;
@@ -856,7 +860,7 @@ function ItemEditor({ id }: { id: string }) {
         {item.telegramSource.incomplete && <p>Не все фото загружены. Сверьте карточку с постом.</p>}
       </div>}
       <ErrorBox error={error} retry={reload} />
-      {mutation.recovery}
+      {!editingPhoto && mutation.recovery}
       {backup && !dirty && <div className="notice">
         <p>На этом устройстве остались несохранённые поля. Серверная карточка не изменена.</p>
         <Button secondary onClick={() => {
@@ -943,7 +947,14 @@ function ItemEditor({ id }: { id: string }) {
               <span className={index === 0 ? "photo-order-badge cover" : "photo-order-badge"}>
                 {index === 0 ? "Основное · 1" : `Фото ${index + 1}`}
               </span>
-              <Photo media={media} alt={`Фото ${index + 1}`} />
+              <div className="frame-tile">
+                <Photo media={media} alt={`Фото ${index + 1}`} />
+                <button type="button" className="frame-open" aria-label={`Настроить кадр фото ${index + 1}`}
+                  disabled={mediaBusy || uploading || mutation.busy || draftSaving}
+                  onClick={() => { mutation.setError(null); setEditingPhoto(media); }}>
+                  <span>Кадр</span>
+                </button>
+              </div>
               <div className="photo-actions">
                 <button type="button" className="icon-button" aria-label={`Фото ${index + 1}: раньше`}
                   disabled={index === 0 || mediaBusy || uploading || mutation.busy}
@@ -1279,6 +1290,9 @@ function ItemEditor({ id }: { id: string }) {
           </div>
         </Sheet>
       )}
+      {editingPhoto && <PhotoEditor media={editingPhoto} busy={mutation.busy} error={mutation.error}
+        onClose={() => setEditingPhoto(null)}
+        onSave={(frame, rotation) => void mediaAction(editingPhoto, { frame, rotation: rotation || undefined })} />}
       {preview && (
         <Sheet title="Предпросмотр" onClose={() => setPreview(false)}>
           <Photo media={item?.media[0]} alt={form.title} contain />

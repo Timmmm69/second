@@ -37,7 +37,7 @@ Content-Type: application/json
 | POST `/staff/items/bulk-hide` | `{items:[{id,version}],confirmed:true}`; все выбранные вещи доступны и без claims, либо весь набор 409 |
 | POST `/staff/items/:id/inspect` | `{version,suitable:true,reason?}`; после физического осмотра, открытый ReturnCase блокирует публикацию |
 | POST `/staff/items/:id/write-off` | `{version,reason}`; только владелец и после осмотра |
-| PATCH `/staff/media/:id` | `{role?,position?,rotation?}`; положение — индекс с перестановкой всей последовательности |
+| PATCH `/staff/media/:id` | `{role?,position?,rotation?,frame?}`. Положение — индекс с перестановкой всей последовательности. Кадр каталога `frame: {zoom,x,y}` задаётся после поворота. Масштаб 1–16 от вписанного фото, смещения от центра в долях ширины и высоты рамки до масштабирования (от −0,5 до 0,5). Поворот без кадра возвращает стандартное заполнение 3:4. |
 | POST `/staff/issues/:id/assign` | `{}`; назначает текущего сотрудника и сохраняет аудит |
 | POST `/owner/outbox/:id/retry` | Повтор после устранения причины; существующая заявка не дублируется |
 | GET `/me/contact` | Серверный контактный черновик после разрешённого Telegram update |

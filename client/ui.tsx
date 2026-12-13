@@ -12,7 +12,7 @@ import {
 } from "react";
 import { preload } from "react-dom";
 import { ApiError, api } from "./api";
-import { measurementNames, type Media } from "./types";
+import { measurementNames, type Media, type PhotoFrame } from "./types";
 import { tg } from "./telegram";
 export function Icon({ name, size = 22 }: { name: string; size?: number }) {
   const paths: Record<string, ReactNode> = {
@@ -692,6 +692,18 @@ export function Photo(props: PhotoProps) {
   return <PhotoImage key={JSON.stringify([media.id, source])} {...props} media={media} source={source} />;
 }
 
+// Offsets are fractions of the unscaled 3:4 box. The same geometry drives the
+// editor and the catalog, regardless of the selected responsive image size.
+export function frameStyle({ zoom, x, y }: PhotoFrame, rotation = 0) {
+  const sideways = rotation % 180 !== 0;
+  return {
+    position: "absolute" as const, objectFit: "contain" as const,
+    width: sideways ? "133.333333%" : "100%", height: sideways ? "75%" : "100%",
+    maxWidth: "none", left: `${50 + x * zoom * 100}%`, top: `${50 + y * zoom * 100}%`,
+    transform: `translate(-50%, -50%) rotate(${rotation}deg) scale(${zoom})`,
+  };
+}
+
 function PhotoImage({
   media, alt, priority = false, className = "", contain = false, onLoad, source, previewMaxWidth,
 }: PhotoProps & { media: Media; source: ReturnType<typeof photoSource> }) {
@@ -711,6 +723,7 @@ function PhotoImage({
         <>
           <img
             {...source}
+            style={!contain && media.frame ? frameStyle(media.frame) : undefined}
             alt={alt}
             loading={priority ? "eager" : "lazy"}
             fetchPriority={priority ? "high" : "auto"}

@@ -260,6 +260,11 @@ export async function registerMedia(app: FastifyInstance) {
             .enum(["FRONT", "BACK", "LABEL", "MEASUREMENT", "DETAIL"])
             .optional(),
           position: z.number().int().min(0).max(11).optional(),
+          frame: z.object({
+            zoom: z.number().min(1).max(16),
+            x: z.number().min(-0.5).max(0.5),
+            y: z.number().min(-0.5).max(0.5),
+          }).optional(),
           rotation: z
             .union([z.literal(90), z.literal(180), z.literal(270)])
             .optional(),
@@ -308,10 +313,15 @@ export async function registerMedia(app: FastifyInstance) {
             ]);
           body.position = current.indexOf(id);
         }
+        // A rotation replaces the files, so give cached images a fresh URL.
+        const variants = meta && Object.fromEntries(widths.map(w => [w, `/media/${id}/${w}?v=${Date.now()}`]));
         const row = (
           await c.query(
-            "UPDATE media_assets SET role=coalesce($2,role),position=coalesce($3,position),width=coalesce($4,width),height=coalesce($5,height) WHERE id=$1 RETURNING *",
-            [id, body.role, body.position, meta?.width, meta?.height],
+            `UPDATE media_assets SET role=coalesce($2,role),position=coalesce($3,position),
+              width=coalesce($4,width),height=coalesce($5,height),variants=coalesce($6,variants),
+              frame=CASE WHEN $6 IS NOT NULL THEN $7::jsonb ELSE coalesce($7,frame) END
+              WHERE id=$1 RETURNING *`,
+            [id, body.role, body.position, meta?.width, meta?.height, variants, body.frame],
           )
         ).rows[0];
         await audit(c, req.actor.id, "MEDIA_EDIT", "ITEM", asset.item_id, {

@@ -120,6 +120,12 @@ test("one action duplicates fields and photos but not SKU, stock, published snap
   }
   // Legacy photo roles do not change the explicit display order.
   await pool.query("UPDATE media_assets SET role='MEASUREMENT' WHERE id=$1", [images[1]]);
+  const frame = { zoom: 1.5, x: 0.08, y: -0.1 };
+  const file = path.join(config.mediaDir, images[1], "original.webp");
+  const beforeFrame = await digest(file);
+  const framed = await edit("/staff/media/" + images[1], { frame });
+  assert.equal(framed.statusCode, 200, framed.body);
+  assert.equal(await digest(file), beforeFrame);
   const reordered = await edit("/staff/items/" + source.id + "/media-order", {
     ids: [images[1], images[0]], expectedOrder: images,
   }, "PUT");
@@ -131,6 +137,8 @@ test("one action duplicates fields and photos but not SKU, stock, published snap
   assert.equal(publication.statusCode, 200, publication.body);
   const live = publication.json();
   assert.equal(live.publication, "PUBLISHED");
+  const published = await app.inject("/api/items/" + source.id);
+  assert.deepEqual(published.json().media[0].frame, frame);
 
   const key = randomUUID();
   const first = await post("/staff/items/" + source.id + "/duplicate", {}, key);
@@ -154,6 +162,7 @@ test("one action duplicates fields and photos but not SKU, stock, published snap
   assert.deepEqual(copy.attributes, source.attributes);
   assert.deepEqual(copy.measurements, source.measurements);
   assert.equal(copy.media.length, 2);
+  assert.deepEqual(copy.media[0].frame, frame);
   assert.deepEqual(copy.media.map((p: any) => p.position), [0, 1]);
   assert.deepEqual(copy.media.map((p: any) => p.role), ["MEASUREMENT", "FRONT"]);
   assert.ok(copy.media.every((p: any) => !images.includes(p.id)), "cloned photos need distinct media IDs");
@@ -179,8 +188,11 @@ test("one action duplicates fields and photos but not SKU, stock, published snap
   const originalBefore = await digest(sourceFile);
   assert.equal(await digest(copyFile), originalBefore, "new IDs retain identical initial pixels");
 
-  const rotation = await edit("/staff/media/" + copy.media[0].id, { rotation: 90 });
+  const fit = { zoom: 1, x: 0, y: 0 };
+  const rotation = await edit("/staff/media/" + copy.media[0].id, { rotation: 90, frame: fit });
   assert.equal(rotation.statusCode, 200, rotation.body);
+  assert.deepEqual(rotation.json().frame, fit);
+  assert.notEqual(rotation.json().url, copy.media[0].url);
   assert.equal(await digest(sourceFile), originalBefore, "rotating a copy cannot mutate source bytes");
   assert.notEqual(await digest(copyFile), originalBefore, "only the cloned asset rotates");
 

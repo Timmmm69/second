@@ -535,6 +535,7 @@
       else {
         if (body.role) media.role = body.role;
         if (body.rotation) { const rotated = await rotatePhoto(media, body.rotation); Object.assign(media, rotated); media.variants = { '480': media.url, '240': media.url }; }
+        if (body.frame || body.rotation) media.frame = body.frame ?? null;
         if (body.position !== undefined) { item.media = item.media.filter(media => media.id !== mediaId); item.media.splice(body.position, 0, media); }
       }
       item.media.forEach((media, index) => { media.position = index; }); persist(); return method === 'DELETE' ? { ok: true } : media;
