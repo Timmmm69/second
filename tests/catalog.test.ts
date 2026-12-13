@@ -134,6 +134,28 @@ test("catalog pagination/filters and staff visibility use one item and one media
   assert.ok(!options.json().brand.includes(marker + "-hidden"));
 });
 
+test("one shuffle covers every available item across pages and survives filtering", async () => {
+  async function list(query: string) {
+    const response = await app.inject("/api/catalog?" + query);
+    assert.equal(response.statusCode, 200, response.body);
+    const { items, nextCursor } = response.json();
+    return { ids: items.map((item: { id: string }) => item.id) as string[], nextCursor };
+  }
+  const query = `ids=${itemIds.join(",")}&sort=random&seed=123&limit=16`;
+  const first = await list(query);
+  const second = await list(query + "&cursor=" + first.nextCursor);
+  const third = await list(query + "&cursor=" + second.nextCursor);
+  const all = [...first.ids, ...second.ids, ...third.ids];
+  assert.equal(third.nextCursor, null);
+  assert.deepEqual([...all].sort(), itemIds.slice(0, 41).sort());
+  assert.deepEqual(await list(query), first);
+  assert.notDeepEqual((await list(query.replace("seed=123", "seed=456"))).ids, first.ids);
+  const filtered = await list(`q=${marker}&maxPrice=2000&sort=random&seed=123`);
+  const underLimit = new Set<string>(itemIds.slice(0, 20));
+  assert.deepEqual(filtered.ids, all.filter(id => underLimit.has(id)));
+  assert.deepEqual((await list(`q=${marker}&sort=new&limit=16`)).ids, itemIds.slice(25, 41).reverse());
+});
+
 test("centimeter and combined sizes appear in catalog options and match filters", async () => {
   await pool.query("UPDATE items SET attributes=$2 WHERE id=$1", [
     itemIds[2], { sizeSystem: "CM", sizeLabel: "110,5" },

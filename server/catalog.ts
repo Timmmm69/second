@@ -119,6 +119,7 @@ function itemWithMedia(row: any, assets: any[], staff: boolean) {
     measurements: row.measurements,
     media: assets.map((m) => ({
       ...m,
+      frame: m.frame ?? undefined,
       url: m.variants["480"] ?? m.variants["240"],
     })),
     temporarilyBusy: temporary({ ...row, available: row.physical === "AVAILABLE" && !row.claimed }) || undefined,
@@ -143,6 +144,7 @@ const uuidParam = z.object({ id: z.uuid() });
 const optionValues = z.union([z.string(), z.array(z.string())]).optional();
 const catalogQuery = z.object({
   limit: z.coerce.number().int().min(1).max(40).default(40),
+  seed: z.string().regex(/^\d{1,10}$/).optional(),
   category: optionValues,
   audience: optionValues,
   brand: optionValues,
@@ -226,14 +228,8 @@ export async function registerCatalog(app: FastifyInstance) {
       "CURSOR",
       "Обновите список",
     );
-    const sort =
-      q.sort === "price_asc"
-        ? "i.price_minor ASC,i.id"
-        : q.sort === "price_desc"
-          ? "i.price_minor DESC,i.id"
-          : "i.created_at DESC,i.id";
     const limit = q.limit;
-    const rows = await currentMatches(pool,criteria,sort,offset,limit+1,idsFilter);
+    const rows = await currentMatches(pool, criteria, { sort: q.sort, seed: q.seed }, offset, limit + 1, idsFilter);
     return {
       items: await mapItems(rows.slice(0, limit)),
       nextCursor:

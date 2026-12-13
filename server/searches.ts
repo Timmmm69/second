@@ -109,7 +109,7 @@ export function matchesRow(row: any, q: Criteria) {
 export async function currentMatches(
   db: PoolClient | typeof pool,
   q: Criteria,
-  sort = "i.created_at DESC,i.id",
+  { sort, seed }: { sort?: string; seed?: string } = {},
   offset = 0,
   limit?: number,
   ids?: string[],
@@ -128,13 +128,21 @@ export async function currentMatches(
     add("i.price_minor>=", Math.round(Number(q.minPrice[0]) * 100));
   if (q.maxPrice?.length === 1 && Number.isFinite(Number(q.maxPrice[0])))
     add("i.price_minor<=", Math.round(Number(q.maxPrice[0]) * 100));
+  // Rank the entire result set before pagination. The same seed also keeps
+  // successive batches of the shared search matcher in the same order.
+  let order = "i.created_at DESC,i.id";
+  if (sort === "random") {
+    args.push(seed ?? "0");
+    order = `md5(i.id::text || $${args.length}::text),i.id`;
+  } else if (sort === "price_asc") order = "i.price_minor ASC,i.id";
+  else if (sort === "price_desc") order = "i.price_minor DESC,i.id";
   const base =
     "SELECT " +
     productColumns +
     " FROM searchable_items i " +
     (where.length ? "WHERE " + where.join(" AND ") : "") +
     " ORDER BY " +
-    sort;
+    order;
   if (!filter)
     return (
       await db.query(base + " OFFSET $" + (args.length + 1) + " LIMIT $" + (args.length + 2), [

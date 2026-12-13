@@ -103,9 +103,13 @@ type CatalogOptions = Record<CatalogOptionKey, string[]>;
 type CatalogFilters = Partial<CatalogOptions & { sort: string; q: string; category: string[]; audience: string[]; minPrice: string; maxPrice: string }>;
 
 function readCatalogFilters(): CatalogFilters {
-  const saved = readLocal<Record<string, string | string[]>>("catalogFilters", { sort: "new" });
-  const filters: CatalogFilters = {};
-  for (const key of ["sort", "q", "minPrice", "maxPrice"] as const) {
+  const saved = readLocal<Record<string, string | string[]>>("catalogFilters", {});
+  // Older versions saved "new" even when the buyer never chose a sort.
+  const sort = saved.sort;
+  const filters: CatalogFilters = {
+    sort: sort === "latest" || sort === "price_asc" || sort === "price_desc" ? sort : "random",
+  };
+  for (const key of ["q", "minPrice", "maxPrice"] as const) {
     const value = saved[key];
     if (typeof value === "string") filters[key] = value;
   }
@@ -131,7 +135,9 @@ function readCatalogFilters(): CatalogFilters {
 function catalogPath(filters: CatalogFilters, cursor = "") {
   const query = new URLSearchParams({ limit: catalogPageSize });
   for (const [key, value] of Object.entries(filters)) {
-    if (Array.isArray(value)) {
+    if (key === "sort" && value === "latest") {
+      query.set("sort", "new");
+    } else if (Array.isArray(value)) {
       for (const choice of value) query.append(key, choice);
     } else if (value) {
       query.set(key, key === "minPrice" || key === "maxPrice"
@@ -333,7 +339,7 @@ function Catalog() {
   const clearSearch=()=>{
     setQ("");
     setCursor("");
-    setFilters({sort:"new"});
+    setFilters({ sort: "random" });
     tapFeedback("selection");
   };
   return (
@@ -476,10 +482,11 @@ function Catalog() {
           <CatalogFilterAccordion>
             <CatalogFilterSelect
               label="Сначала показывать"
-              value={draft.sort || "new"}
+              value={draft.sort || "random"}
               onValueChange={(sort) => setDraft((v) => ({ ...v, sort }))}
               options={[
-                { value: "new", label: "Новые поступления" },
+                { value: "random", label: "В случайном порядке" },
+                { value: "latest", label: "Новые поступления" },
                 { value: "price_asc", label: "Дешевле" },
                 { value: "price_desc", label: "Дороже" },
               ]}
@@ -552,7 +559,7 @@ function Catalog() {
               >
                 Показать вещи
               </Button>
-              <Button secondary onClick={() => setDraft({ sort: "new" })}>
+              <Button secondary onClick={() => setDraft({ sort: "random" })}>
                 Сбросить
               </Button>
             </div>

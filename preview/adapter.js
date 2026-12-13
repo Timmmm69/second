@@ -4,6 +4,7 @@
 // input, drafts, operations, queues and event messages live in memory exclusively.
 (() => {
   const originalFetch = window.fetch.bind(window);
+  const catalogRanks = new Map();
   const STORAGE_KEY = 'luchok-demo-public-v5';
   const synthetic = { method: 'PICKUP', phone: '+375 00 000 00 00', fullName: 'Тестов Тест Тестович', city: 'Минск', office: 'Тестовый пункт №1', officeAddress: 'Тестовая улица, 1', postalCode: '', comment: '' };
   const identity = { id: '00000000-0000-4000-8000-000000000001', telegramId: '900000000001', displayName: 'Тестовый покупатель', username: null };
@@ -212,6 +213,10 @@
         return true;
       });
       if (query.get('sort')?.startsWith('price_')) items = items.toSorted((a, b) => query.get('sort') === 'price_asc' ? a.priceMinor - b.priceMinor : b.priceMinor - a.priceMinor);
+      if (query.get('sort') === 'random') {
+        for (const { id } of items) if (!catalogRanks.has(id)) catalogRanks.set(id, Math.random());
+        items.sort((a, b) => catalogRanks.get(a.id) - catalogRanks.get(b.id));
+      }
       return { items: items.map(({ description, ...item }) => item), nextCursor: null, serverNow: now() };
     }
     if (/^\/items\/[^/]+$/.test(path) && method === 'GET') return itemView(findItem(path.split('/')[2]));

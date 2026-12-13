@@ -114,7 +114,7 @@ test("catalog starts before the buyer bundle and secondary routes load separatel
   const catalogRequests = () => mobile.apiRequests.filter((request) => /^GET \/catalog\?/.test(request));
   try {
     await page.goto("/#/catalog", { waitUntil: "commit" });
-    await expect.poll(catalogRequests).toEqual(["GET /catalog?limit=16&sort=new"]);
+    await expect.poll(catalogRequests).toEqual([expect.stringMatching(/^GET \/catalog\?limit=16&sort=random&seed=\d+$/)]);
     await expect(page.locator(".product-card")).toHaveCount(0);
   } finally {
     release();
@@ -128,6 +128,28 @@ test("catalog starts before the buyer bundle and secondary routes load separatel
   await page.reload();
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   expect(catalogRequests()).toHaveLength(1);
+});
+
+test("legacy default shuffles once per launch and an explicit newest choice persists", async ({ page, mobile }) => {
+  await page.goto("/#/about");
+  await page.evaluate(() => localStorage.setItem("catalogFilters", JSON.stringify({ sort: "new" })));
+  const requests = () => mobile.apiRequests.filter(request => request.startsWith("GET /catalog?"));
+  await page.goto("/#/catalog");
+  await expect(page.locator(".product-card").first()).toBeVisible();
+  const first = requests()[0];
+  expect(first).toContain("sort=random&seed=");
+  await page.reload();
+  await expect(page.locator(".product-card").first()).toBeVisible();
+  expect(requests()).toHaveLength(2);
+  expect(requests()[1]).not.toEqual(first);
+  await page.getByRole("button", { name: /^Фильтры/ }).click();
+  await filterHeader(page, "Сначала показывать").click();
+  await page.getByText("Новые поступления", { exact: true }).click();
+  await page.getByRole("button", { name: "Показать вещи" }).click();
+  await expect.poll(() => requests().at(-1)).toBe("GET /catalog?limit=16&sort=new");
+  await page.reload();
+  await expect(page.locator(".product-card").first()).toBeVisible();
+  expect(requests().slice(2)).toEqual(["GET /catalog?limit=16&sort=new", "GET /catalog?limit=16&sort=new"]);
 });
 
 test("Telegram confirms closing and prevents content swipes from minimizing", async ({ page, mobile }) => {
