@@ -732,10 +732,10 @@ function View({ query, tab, open }: { query: string; tab: number; open: (i: numb
 }
 
 export default function OwnerAnalytics() {
-  const { go } = useApp();
+  const { go, path } = useApp();
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Minsk" }).format(new Date());
   const [tab, open] = useState(0);
-  const [query, set] = useState("days=7"),
+  const [query, set] = useState(path.endsWith("/30") ? "days=30" : "days=7"),
     [custom, show] = useState(false);
   const [error, fail] = useState("");
   return (

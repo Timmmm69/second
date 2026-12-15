@@ -87,8 +87,14 @@ test("phone report keeps section and period, drills into stock and downloads a w
     const days = Number(new URL(r.request().url()).searchParams.get("days"));
     return r.fulfill({ json: { ...sample, days, firstDay: days === 1 ? sample.lastDay : sample.firstDay } });
   });
-  await page.goto("/#/owner/analytics");
+  await page.goto("/#/owner");
   const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  await click("30 дней");
+  await click("Подробная аналитика");
+  await expect(page.getByRole("button", { name: "30 дней" })).toHaveAttribute("aria-pressed", "true");
+  await click("Управление");
+  await click("Аналитика");
+  await expect(page.getByRole("button", { name: "7 дней" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".ar-number")).toHaveText(/32,1.*BYN/);
   await click("07.10 · 32,1 BYN");
   await page.getByText(/Продажи · 07.10/).click();

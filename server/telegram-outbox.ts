@@ -162,7 +162,7 @@ export async function outboxMessage(c: PoolClient, row: OutgoingEvent) {
       break;
     case "CANCELLED":
       if (status === "CANCELLED" && !variant) variant = "full";
-      if (variant === "full" ? status !== "CANCELLED" : terminal.has(status)) return stale();
+      if ((variant === "full" || variant === "unavailable") ? status !== "CANCELLED" : terminal.has(status)) return stale();
       break;
     case "ORDER_EXPIRED":
       if (status !== "EXPIRED") return stale();

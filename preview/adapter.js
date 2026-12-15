@@ -93,6 +93,12 @@
   const event = (order, message) => {
     events.unshift({ id: uuid(), type: order.status, message, createdAt: now(), orderId: order.id });
   };
+  const makeReady = order => {
+    order.readyAt = now(); order.status = order.method === 'PICKUP' ? 'READY_FOR_PICKUP' : 'PREPARING';
+    order.reservationStatus = 'ACTIVE';
+    if (order.method === 'PICKUP') order.pickupDeadline = deadline(); else order.dispatchDeadline = deadline();
+    event(order, 'Заказ №' + order.number + (order.method === 'PICKUP' ? ' готов к выдаче' : ' готовим к отправке'));
+  };
   const record = (command, id) => journal.unshift({ id: uuid(), command, actorId: role, entityId: id, createdAt: now(), details: { demo: true } });
   const recipientFields = ['method', 'phone', 'fullName', 'city', 'office', 'officeAddress', 'postalCode', 'comment'];
   const cleanRecipient = body => Object.fromEntries(recipientFields.map(key => [key, String(body[key] ?? (key === 'method' ? 'PICKUP' : ''))]));
@@ -310,23 +316,59 @@
       if (!order.lines.some(line => line.outcome === 'RESERVED')) { order.status = 'CANCELLED'; order.reservationStatus = 'CANCELLED'; }
       order.version++; event(order, `Обращение №${order.number}: состав обновлён`); return orderView(order);
     }
+    if (/^\/orders\/[^/]+\/proposal-response$/.test(path) && method === 'POST') {
+      const order = findOrder(path.split('/')[2]); checkVersion(order, body);
+      ensure(role === 'BUYER' && order.status === 'AWAITING_CUSTOMER' && order.proposal?.packed, 409, 'ORDER_STATE', 'Нет предложения');
+      for (const line of order.lines.filter(line => line.outcome === 'RESERVED')) {
+        if (!body.accept || !line.checked) line.outcome = 'CANCELLED';
+      }
+      order.totalMinor = order.lines.filter(line => line.outcome === 'RESERVED').reduce((sum, line) => sum + line.priceMinor, 0);
+      if (body.accept) makeReady(order);
+      else { order.status = 'CANCELLED'; order.reservationStatus = 'CANCELLED'; event(order, 'Заказ отменён'); }
+      order.version++;
+      return orderView(order);
+    }
     if (path === '/staff/queue' && method === 'GET') {
       const filter = query.get('filter');
       const statuses = { checking: ['CHECKING', 'AWAITING_CUSTOMER'], pickup: ['READY_FOR_PICKUP', 'HANDOVER'], shipping: ['PREPARING', 'DISPATCH_READY', 'IN_FULFILLMENT'], deadlines: ['CHECKING', 'READY_FOR_PICKUP', 'PREPARING', 'DISPATCH_READY'] };
-      return { orders: orders.filter(order => (statuses[filter] || []).includes(order.status)).map(orderView), issues: [] };
+      const counts = Object.fromEntries(Object.entries(statuses).map(([key, list]) => [key, orders.filter(o => list.includes(o.status)).length]));
+      return { orders: orders.filter(order => (statuses[filter] || []).includes(order.status)).map(orderView), issues: [], counts };
     }
-    if (/^\/staff\/orders\/[^/]+\/(assign|verify|ready|note|handovers)$/.test(path) && method === 'POST') {
+    if (/^\/staff\/orders\/[^/]+\/(assign|verify|ready|pack|note|handovers)$/.test(path) && method === 'POST') {
       const order = findOrder(path.split('/')[3]), action = path.split('/')[4]; checkVersion(order, body);
-      if (action === 'assign') order.assignedTo = 'Демонстрационный менеджер';
+      if (action === 'assign') order.assignedTo = identity.id;
+      if (action === 'pack') {
+        ensure(order.status === 'CHECKING', 409, 'ORDER_STATE', 'Проверка уже завершена');
+        const active = order.lines.filter(l => l.outcome === 'RESERVED');
+        const found = active.filter(l => body.foundItemIds?.includes(l.itemId));
+        const missing = active.filter(l => !found.includes(l));
+        if (body.unavailable === true && !body.foundItemIds) {
+          order.status = 'CANCELLED'; order.reservationStatus = 'CANCELLED'; order.totalMinor = 0;
+          order.unavailableMessage = 'К сожалению, ни одной вещи из заказа №' + order.number + ' не оказалось в наличии. Мы отменили заказ. Извините, что подвели вас.';
+          for (const line of active) line.outcome = 'CANCELLED';
+          event(order, order.unavailableMessage);
+        } else {
+          ensure(!body.unavailable && found.length && found.length === body.foundItemIds.length, 422, 'LINES', 'Выберите найденные вещи');
+          for (const line of active) line.checked = found.includes(line);
+          if (missing.length) {
+            const titles = list => list.map(l => '«' + l.title + '»').join(', ');
+            const amount = (found.reduce((sum, line) => sum + line.priceMinor, 0) / 100).toLocaleString('ru-BY', { minimumFractionDigits: 2 });
+            const message = 'Заказ №' + order.number + ' готов частично.\nНайдены · ' + titles(found) +
+              '\nНет в наличии · ' + titles(missing) + '\nИтого · ' + amount + ' BYN\nПодтвердите, пожалуйста, новый состав заказа.';
+            order.proposal = { packed: true, message, lineIds: found.map(l => l.id), respondBy: deadline() };
+            order.status = 'AWAITING_CUSTOMER'; order.reservationStatus = 'CHANGE_PENDING';
+            event(order, message);
+          } else makeReady(order);
+        }
+        for (const line of missing) findItem(line.itemId).physical = 'INSPECTION';
+      }
       if (action === 'verify') {
         ensure(order.status === 'CHECKING', 409, 'ORDER_STATE', 'Проверка уже завершена');
         for (const line of order.lines) line.checked = body.foundItemIds.includes(line.itemId);
       }
       if (action === 'ready') {
         ensure(order.status === 'CHECKING' && order.lines.filter(line => line.outcome === 'RESERVED').every(line => line.checked), 409, 'NOT_CHECKED', 'Сначала сохраните проверку каждой вещи');
-        order.readyAt = now(); order.status = order.method === 'PICKUP' ? 'READY_FOR_PICKUP' : 'PREPARING';
-        if (order.method === 'PICKUP') order.pickupDeadline = deadline(); else order.dispatchDeadline = deadline();
-        event(order, `Обращение №${order.number}: ${order.method === 'PICKUP' ? 'можно забирать' : 'готовим к отправке'}`);
+        makeReady(order);
       }
       if (action === 'note') { order.notes.push({ note: String(body.note || ''), createdAt: now() }); }
       if (action === 'handovers') {

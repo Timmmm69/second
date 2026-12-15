@@ -35,6 +35,7 @@ test("buyer messages distinguish confirmed business facts and never interpolate 
   assert.match(order("CHANGE_PROPOSED", "missing")!.text, /Не все вещи найдены/);
   assert.match(order("CHANGE_PROPOSED")!.text, /Предложены изменения/);
   assert.equal(order("CANCELLED", "buyer_partial"), null);
+  assert.match(order("CANCELLED", "unavailable")!.text, /ни одной вещи из заказа №124 не оказалось в наличии/);
   assert.match(order("CANCELLED", "staff_partial")!.text, /Часть вещей убрана/);
   assert.match(order("ORDER_EXPIRED", "checking")!.text, /Не успели проверить/);
   assert.match(order("ORDER_EXPIRED", "proposal")!.text, /Срок ответа/);

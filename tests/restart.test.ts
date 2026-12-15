@@ -80,8 +80,8 @@ test(
           process.env.PG_TEST_SERVER_OPTIONS ?? "",
           "start",
         ],
-        // On Windows the long-lived postgres child inherits pg_ctl's pipes.
-        // execFileSync then waits for EOF until the server is stopped again.
+        // On Windows postgres inherits the pipes and execFileSync waits for shutdown.
+        // pg_ctl already writes startup diagnostics to restart.log.
         { env, stdio: process.platform === "win32" ? "ignore" : "pipe" },
       );
       const recovered = await app.inject({

@@ -96,7 +96,7 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
         <Button onClick={status === 401 ? () => location.reload() : reload}>Повторить</Button>
     } /></div>;
   }
-  const canCancel = [
+  const canCancel = !(order.status === "AWAITING_CUSTOMER" && order.proposal?.packed) && [
     "CHECKING",
     "AWAITING_CUSTOMER",
     "READY_FOR_PICKUP",
@@ -152,7 +152,7 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
         {order.status === "PREPARING" && order.dispatchDeadline && (
           <strong>Сдача почте до {date(order.dispatchDeadline)}</strong>
         )}
-        <p className="muted">{next[order.status]}</p>
+        <p className="muted">{order.unavailableMessage || next[order.status]}</p>
         {order.status==="FULFILLED" && import.meta.env.VITE_PUBLIC_DEMO!=="1" && <Button secondary onClick={()=>go("/searches")}>Нашли вещь? Завершить поиск</Button>}
       </section>
       {justCreated && <BotNotifications firstOrderId={id} />}
@@ -169,7 +169,7 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
       {order.proposal && order.status === "AWAITING_CUSTOMER" && (
         <section className="notice order-target" id="order-changes">
           <h2>Магазин предлагает изменение</h2>
-          <p>{order.proposal.message}</p>
+          <p className="pre-wrap">{order.proposal.message}</p>
           <p>Ответьте до {date(order.proposal.respondBy)}</p>
           <div className="button-stack">
             <Button
@@ -314,7 +314,7 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
         </div>
       </section>
       <details className="document"><summary>Условия этого обращения</summary><p className="pre-wrap">{order.ruleSnapshot?.buyerGuide?.[order.method === "PICKUP" ? "pickup" : "shipping"] || "Состав и условия зафиксированы при оформлении. Подробности уточняйте в магазине по номеру обращения."}</p>{order.ruleSnapshot?.documents && order.ruleSnapshot.documentStatus === "APPROVED" && <p className="pre-wrap">{order.ruleSnapshot.documents[order.method === "PICKUP" ? "reservation" : "shipping"]}</p>}</details>
-      <Summary label="Стоимость вещей">{money(order.totalMinor)}</Summary>
+      <Summary label={order.proposal?.packed && order.status === "AWAITING_CUSTOMER" ? "До изменения состава" : "Стоимость вещей"}>{money(order.totalMinor)}</Summary>
       <p className="muted">
         {order.method === "PICKUP"
           ? "Бронь бесплатна · расчёт в магазине"

@@ -20,6 +20,7 @@ import {
 import {
   date,
   methodNames,
+  money,
   type Category,
   type Carrier,
   type Settings,
@@ -48,48 +49,69 @@ interface Operation {
   nextAttemptAt?: string;
   createdAt?: string;
 }
+const sections = [
+  ["settings","Настройки магазина","settings"],
+  ["categories","Категории","bag"],
+  ["staff","Сотрудники","person"],
+  ["audit","История действий","clock"],
+  ["operations","Состояние системы","pulse"],
+  ["analytics","Аналитика","chart"],
+] as const;
+
 export default function Owner() {
-  const { path, go, demo } = useApp();
-  const requestedTab = path.split("/")[2] || "settings";
-  const tab = demo && requestedTab === "analytics" ? "settings" : requestedTab;
-  if (tab === "analytics") return <OwnerAnalytics />;
-  return (
-    <div className="page narrow owner-page">
-      <h1>Управление</h1>
-      <p className="muted">Настройки магазина и доступы владельца</p>
-      <div className="chips">
-        {[
-          ["settings", "Магазин"],
-          ...(!demo ? [["analytics", "Аналитика"]] : []),
-          ["categories", "Категории"],
-          ["staff", "Сотрудники"],
-          ["audit", "История действий"],
-          ["operations", "Состояние системы"],
-        ].map(([key, label]) => (
-          <button
-            key={key}
-            className={tab === key ? "selected" : ""}
-            onClick={() => go(key === "settings" ? "/owner" : `/owner/${key}`)}
-            aria-current={tab === key ? "page" : undefined}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className="workspace-intro"><Icon name={{settings:"pin",categories:"bag",staff:"person",audit:"orders",operations:"settings"}[tab] || "settings"} /><div><h2>{{settings:"Настройки магазина",categories:"Структура каталога",staff:"Команда магазина",audit:"История действий",operations:"Состояние сервисов"}[tab]}</h2><p>{{settings:"Проверяйте изменения перед сохранением. Утверждение документов выполняется отдельно.",categories:"Категории используются в каталоге и редакторе вещей.",staff:"Приглашайте сотрудников по проверенному Telegram ID и управляйте доступом.",audit:"Найдите действие по сотруднику, объекту или дате.",operations:"Проверьте диск, уведомления и открытые проблемы."}[tab]}</p></div></div>
-      {tab === "settings" ? (
-        <StoreSettings />
-      ) : tab === "categories" ? (
-        <CategorySettings />
-      ) : tab === "staff" ? (
-        <StaffAccess />
-      ) : tab === "audit" ? (
-        <Audit />
-      ) : (
-        <Operations />
-      )}
+  const { path, go, settings, demo } = useApp();
+  const tab = path.split("/")[2] || "overview";
+  if (tab === "analytics" && !demo) return <OwnerAnalytics />;
+  if (tab === "overview" || tab === "analytics") return <div className="page narrow desk owner-desk">
+    <div className="desk-title"><h1>Магазин</h1>
+      <button className="store-state" onClick={()=>go("/owner/settings/intake")}>
+        <i className={settings?.acceptingOrders?"open":""}/>
+        {settings?.acceptingOrders ? "Приём включён" : "Приём закрыт"}<Icon name="next" size={15}/>
+      </button>
     </div>
-  );
+    {!demo && <Overview/>}
+    <h2 className="group-title">Управление</h2>
+    <div className="directory">{sections.filter(([key]) => !demo || key !== "analytics").map(([key,label,icon])=>
+      <button key={key} onClick={()=>go("/owner/"+key)}><Icon name={icon} size={20}/>{label}<Icon name="next" size={17}/></button>)}</div>
+  </div>;
+  return <div className="page narrow owner-page desk">
+    <button className="to-overview" onClick={()=>go("/owner")}><Icon name="back" size={16}/>К сводке</button>
+    {["settings","staff","audit"].includes(tab) && <h1>{sections.find(s=>s[0]===tab)?.[1]}</h1>}
+    {tab==="settings" ? <StoreSettings/> : tab==="categories" ? <CategorySettings/> :
+      tab==="staff" ? <StaffAccess/> : tab==="audit" ? <Audit/> : <Operations/>}
+  </div>;
+}
+let lastPeriod: 7 | 30 = 7;
+function Overview() {
+  const {go} = useApp();
+  const [days, setDays] = useState<7|30>(lastPeriod);
+  const {data,error,loading,reload} = useLoad<OwnerReport>("/owner/analytics?days="+days);
+  const kinds = [["Самовывоз",data?.pickupOrders ?? 0],["Европочта",data?.europostOrders ?? 0],["Белпочта",data?.belpostOrders ?? 0]] as const;
+  const percentage = (n:number)=>100*n/(data?.orders || 1);
+  const first = percentage(kinds[0][1]), second = first+percentage(kinds[1][1]);
+  const period = (date:string)=>new Date(date+"T12:00:00Z").toLocaleDateString("ru",{day:"numeric",month:"short",timeZone:"Europe/Minsk"});
+  return <section className="overview">
+    <div className="period"><h2>Сводка</h2>
+      <div>{([7,30] as const).map(n=><button key={n} aria-pressed={n===days} onClick={()=>{lastPeriod=n;setDays(n)}}>{n} дней</button>)}</div>
+    </div>
+    <ErrorBox error={error} retry={reload}/>
+    {loading ? <Loading/> : !error && data?.days===days && <>
+      <div className="date-range">{period(data.firstDay)} – {period(data.lastDay)} · Минск</div>
+      <div className="split">
+        <div className="ring" style={{background:data.orders?`conic-gradient(var(--hot) ${first}%,var(--sun) ${first}% ${second}%,var(--plum) ${second}%)`:"#eee"}}>
+          <div><strong>{data.orders}</strong>{data.orders%100>=11 && data.orders%100<=14?"заявок":data.orders%10===1?"заявка":[2,3,4].includes(data.orders%10)?"заявки":"заявок"}</div>
+        </div>
+        <div className="legend">{kinds.map(([label,n])=><div key={label}><i/>{label}<b>{n}</b></div>)}</div>
+      </div>
+      <div className="results">
+        <div><span>Выдано вещей</span><b>{data.pickupItems+data.deliveredItems}</b></div>
+        <div><span>Принято обратно</span><b>{data.receivedReturnItems}</b></div>
+      </div>
+      <div className="worth"><span>Стоимость выданных вещей</span><strong>{money(data.handedOverMinor)}</strong></div>
+      <div className="cash-note">По ценам в заявках. Оплату сверяйте с кассой.</div>
+    </>}
+    <button className="report-link" onClick={()=>go("/owner/analytics/"+days)}><Icon name="chart" size={19}/>Подробная аналитика<Icon name="next" size={17}/></button>
+  </section>;
 }
 type TelegramSource = { chatId: string | null; title: string | null; generation: string };
 function TelegramChannel() {
@@ -133,8 +155,22 @@ function TelegramChannel() {
     </details>
   </section>;
 }
+interface OwnerReport {
+  days: 7 | 30;
+  firstDay: string;
+  lastDay: string;
+  orders: number;
+  pickupOrders: number;
+  belpostOrders: number;
+  europostOrders: number;
+  pickupItems: number;
+  deliveredItems: number;
+  handedOverMinor: number;
+  receivedReturnItems: number;
+}
+
 function StoreSettings() {
-  const { toast, refreshSettings, go, demo } = useApp();
+  const { path, toast, refreshSettings, go, demo } = useApp();
   const { data, error, loading, reload } = useLoad<Settings>("/owner/settings");
   const [form, setForm] = useState<Settings | null>(null),
     [busy, setBusy] = useState(false),
@@ -182,18 +218,29 @@ function StoreSettings() {
   };
   return (
     <form
-      className="form-stack"
+      className="form-stack shop-settings"
+      onInvalidCapture={e=>{const panel=(e.target as HTMLElement).closest("details");if(panel)panel.open=true}}
       onSubmit={(e) => {
         e.preventDefault();
         save();
       }}
     >
       <ErrorBox error={error || saveError} />
-      <Button secondary onClick={() => go("/about")}>Посмотреть страницу магазина</Button>
-      {!demo && <TelegramChannel />}
-      {demo && <p className="small-text">Контакты поддержки в демо не публикуются. Редактируйте описание, график и покупательские условия, затем сохраните изменения.</p>}
-      <section>
-        <h2>Магазин и продавец</h2>
+      <details className="panel" open={path.endsWith("/intake")}><summary>Приём заявок <span>{form.acceptingOrders?"Включён":"Закрыт"}</span></summary><div className="panel-body">
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={form.acceptingOrders}
+            onChange={(e) => set("acceptingOrders", e.target.checked)}
+          />
+          <span>Принимать новые заявки</span>
+        </label>
+        <p className="small-text">
+          Выключение не отменяет действующие обязательства. Перед запуском
+          должны быть заполнены фактические сведения и проверены условия.
+        </p>
+      </div></details>
+      <details className="panel"><summary>Магазин и продавец</summary><div className="panel-body">
         <div className="form-stack">
           <Field
             label="Название магазина"
@@ -227,9 +274,8 @@ function StoreSettings() {
             hint="Укажите фактические данные и предусмотренные официальные способы подачи обращений."
           />
         </div>
-      </section>
-      <section className="detail-section">
-        <h2>Часы работы</h2>
+      </div></details>
+      <details className="panel"><summary>Часы работы</summary><div className="panel-body">
         <p className="small-text">
           Europe/Minsk. Изменение календаря может только увеличить уже обещанные
           сроки из-за закрытия магазина.
@@ -368,14 +414,12 @@ function StoreSettings() {
         >
           Добавить особый день
         </Button>
-      </section>
-      <section className="detail-section">
-        <h2>Тексты для покупателей</h2>
+      </div></details>
+      <details className="panel"><summary>Тексты для покупателей</summary><div className="panel-body">
         <p className="muted">Эти тексты показываются в корзине, оформлении и разделе о магазине. Изменение условий закрывает новые оформления до проверки и повторного утверждения.</p>
         {(Object.keys(defaultBuyerGuide) as (keyof typeof defaultBuyerGuide)[]).map(key => <details className="document" key={key}><summary>{{selection:"Что сохраняет корзина",pickupSummary:"Подпись к брони",pickup:"Бронь и примерка",shippingSummary:"Подпись к доставке",shipping:"Доставка и расчёты",dispatch:"Срок и передача посылки",cancellation:"Отмена",returns:"Возвраты и обращения",privacy:"Данные для получения"}[key]}</summary><Textarea label="Текст для покупателя" rows={key.endsWith("Summary") ? 2 : 5} value={form.buyerGuide?.[key] || defaultBuyerGuide[key]} onChange={value => { set("buyerGuide", {...defaultBuyerGuide,...form.buyerGuide,[key]:value}); set("documentStatus","DRAFT"); set("acceptingOrders",false); }} /></details>)}
-      </section>
-      <section className="detail-section">
-        <h2>Условия получения и документы</h2>
+      </div></details>
+      <details className="panel"><summary>Условия получения и документы</summary><div className="panel-body">
         <Select
           label="Статус документов"
           value={form.documentStatus || "DRAFT"}
@@ -413,9 +457,8 @@ function StoreSettings() {
             />
           ),
         )}
-      </section>
-      <section className="detail-section">
-        <h2>Способы доставки</h2>
+      </div></details>
+      <details className="panel"><summary>Способы доставки</summary><div className="panel-body">
         <p className="small-text">
           Включите способы, которыми магазин готов отправлять вещи вручную после проверки заявки.
         </p>
@@ -437,22 +480,10 @@ function StoreSettings() {
             />
           </section>
         ))}
-      </section>
-      <section className="detail-section">
-        <h2>Приём заявок</h2>
-        <label className="check-row">
-          <input
-            type="checkbox"
-            checked={form.acceptingOrders}
-            onChange={(e) => set("acceptingOrders", e.target.checked)}
-          />
-          <span>Принимать новые заявки</span>
-        </label>
-        <p className="small-text">
-          Выключение не отменяет действующие обязательства. Перед запуском
-          должны быть заполнены фактические сведения и проверены условия.
-        </p>
-      </section>
+      </div></details>
+      {!demo && <TelegramChannel />}
+      <Button secondary onClick={() => go("/about")}>Открыть страницу магазина</Button>
+      {demo && <p className="small-text">В демо изменения сохраняются до сброса или смены роли. Контакты и документы не публикуются.</p>}
       <div className="bottom-action">
         <Button type="submit" disabled={busy}>
           {busy ? "Сохраняем…" : "Сохранить настройки"}

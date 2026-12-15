@@ -1,3 +1,4 @@
+import { unavailableMessage } from "../shared/packing.js";
 import { launchUrl, telegramUsername } from "../shared/telegram-launch.js";
 
 export const botProfile = {
@@ -148,6 +149,7 @@ export function telegramMessages(origin: string, bot: string, contact?: string) 
           return card("Запрос рассмотрен", "Результат доступен в заявке. Если остались вопросы, напишите магазину.", "order");
         case "CANCEL_REQUESTED": return card("Запрос на отмену получен", "Передали запрос сотруднику. Пока отмена не подтверждена, заявка остаётся активной.", "order");
         case "CANCELLED":
+          if (variant === "unavailable") return card("Вещей нет в наличии", unavailableMessage(number), "catalog");
           if (variant === "buyer_partial") return null;
           return variant === "full"
             ? card("Заявка отменена", "Ваша заявка отменена.", "catalog")

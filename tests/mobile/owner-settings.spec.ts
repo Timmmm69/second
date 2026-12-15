@@ -7,7 +7,7 @@ const fixture = JSON.parse(
   readFileSync(new URL("../../preview/catalog.json", import.meta.url), "utf8"),
 ) as { settings: Settings };
 
-test("OWNER edits carrier settings without Telegram reauthorization or one-time code", async ({ page, browserName }) => {
+test("OWNER edits carrier settings without Telegram reauthorization or one-time code", async ({ page, browserName }, testInfo) => {
   const mobile = await installMobileMocks(page, browserName);
   let stored = structuredClone(fixture.settings);
   let saveCalls = 0;
@@ -32,21 +32,32 @@ test("OWNER edits carrier settings without Telegram reauthorization or one-time 
   });
   await page.route("**/api/settings", (route) => route.fulfill({ json: stored }));
 
+  await page.route("**/api/owner/analytics?*", route => {
+    const days = Number(new URL(route.request().url()).searchParams.get("days"));
+    return route.fulfill({ json: {
+      days, firstDay: days === 7 ? "2026-12-09" : "2026-11-16", lastDay: "2026-12-15",
+      orders: days, pickupOrders: days - 3, europostOrders: 2, belpostOrders: 1,
+      pickupItems: 5, deliveredItems: 3, receivedReturnItems: 1, handedOverMinor: 35000,
+    } });
+  });
   await page.goto("/#/owner");
-  await expect(page.getByRole("heading", { name: "Управление" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Настройки магазина", exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Особый график работы" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Добавить особый день" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Тексты для покупателей" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Способы доставки" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Приём заявок" })).toBeVisible();
-  await expect(page.getByRole("checkbox", { name: "Принимать новые заявки" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Магазин", exact: true })).toBeVisible();
+  await expect(page.locator(".ring strong")).toHaveText("7");
+  await page.getByRole("button", { name: "30 дней" }).click();
+  await expect(page.locator(".ring strong")).toHaveText("30");
   await expect(page.getByRole("button", { name: "История действий", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Состояние системы", exact: true })).toBeVisible();
-  expect(await page.locator(".owner-page > .chips > button").evaluateAll(buttons => buttons.every(button => {
-    const rect = button.getBoundingClientRect();
-    return rect.left >= -1 && rect.right <= window.innerWidth + 1 && button.scrollWidth <= button.clientWidth + 1;
-  }))).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("owner.png"), fullPage: true });
+  await page.getByRole("button", { name: "Настройки магазина" }).click();
+  await expect(page.getByRole("heading", { name: "Настройки магазина", exact: true })).toBeVisible();
+  await page.getByText("Часы работы", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Особый график работы" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Добавить особый день" })).toBeVisible();
+  await expect(page.getByText("Тексты для покупателей", { exact: true })).toBeVisible();
+  await page.locator("summary").filter({ hasText: "Приём заявок" }).click();
+  await expect(page.getByRole("checkbox", { name: "Принимать новые заявки" })).toBeVisible();
+  await page.getByText("Способы доставки", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "Подтверждение владельца" })).toHaveCount(0);
   await expect(page.getByLabel("Одноразовый код владельца")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Подтвердить авторизацию Telegram" })).toHaveCount(0);
@@ -61,6 +72,7 @@ test("OWNER edits carrier settings without Telegram reauthorization or one-time 
   expect(ownerCodeSent).toBe(false);
 
   await page.reload();
+  await page.getByText("Способы доставки", { exact: true }).click();
   const persistedCheckboxes = page.getByRole("checkbox", { name: "Доступна покупателям" });
   await expect(persistedCheckboxes.first()).toBeChecked();
   await expect(persistedCheckboxes.nth(1)).toBeChecked();

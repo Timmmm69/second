@@ -40,6 +40,8 @@ Content-Type: application/json
 
 | Метод / маршрут | Тело / результат |
 |---|---|
+| GET `/staff/queue` | В служебной карточке `buyer.canNotify` отражает разрешение на сообщения бота. Маршрут возвращает заказы выбранного списка, открытые проблемы и счётчики `counts.checking`, `counts.pickup`, `counts.shipping`. |
+| POST `/staff/orders/:id/pack` | `{version,foundItemIds}` с непустым списком найденных экземпляров или отдельно `{version,unavailable:true}` после подтверждения отмены. В статусе CHECKING команда атомарно фиксирует наличие и ставит уведомление в очередь. Частичный заказ ожидает решения покупателя через `/orders/:id/proposal-response`. При согласии переходит к выдаче или подготовке посылки. |
 | POST `/staff/items/bulk-hide` | `{items:[{id,version}],confirmed:true}`; все выбранные вещи доступны и без claims, либо весь набор 409 |
 | POST `/staff/items/:id/inspect` | `{version,suitable:true,reason?}`; после физического осмотра, открытый ReturnCase блокирует публикацию |
 | POST `/staff/items/:id/write-off` | `{version,reason}`; только владелец и после осмотра |

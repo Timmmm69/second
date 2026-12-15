@@ -32,7 +32,7 @@ test("owner connects a channel and reviews a Telegram draft before normal public
     published = route.request().postDataJSON().checked;
     return route.fulfill({ json: { ...draft, publication: "PUBLISHED", physical: "AVAILABLE", telegramSource: undefined } });
   });
-  await page.goto("/#/owner");
+  await page.goto("/#/owner/settings");
   await page.getByText("Telegram-канал", { exact: true }).click();
   const input = page.getByLabel("Имя или ID канала");
   await input.fill("@denied");

@@ -121,13 +121,16 @@ export interface Shipment {
   trackingUrl?: string;
 }
 export interface Proposal {
+  packed?: boolean;
   message: string;
   respondBy: string;
   lineIds: string[];
 }
 export interface BuyerIdentity { telegramId: string; displayName: string; username?: string; }
 export interface Order {
-  buyer?: BuyerIdentity & { atCheckout?: BuyerIdentity };
+  unavailableMessage?: string;
+  assignedTo?: string | null;
+  buyer?: BuyerIdentity & { atCheckout?: BuyerIdentity; canNotify?: boolean };
   id: string;
   number: string | number;
   method: Method;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { catalogAudiences, productSize } from "../shared/catalog-attributes.js";
 import { clothingBrands, clothingColors, clothingSeasons } from "../shared/clothing-options.js";
 import {
@@ -23,8 +23,9 @@ import { api, ApiError, command, readLocal, saveLocal } from "./api";
 import { useApp } from "./context";
 import { openTelegram, tg } from "./telegram";
 import { usageConsent } from "./shop-analytics";
-import { Button, ErrorBox, Loading, useLoad } from "./ui";
+import { Button, ErrorBox, Icon, Loading, useLoad } from "./ui";
 import { money, type Item } from "./types";
+import knit from "./search-knit.webp";
 import "./searches.css";
 
 const endpoint = "/me/searches";
@@ -122,7 +123,7 @@ function useSave(done?: () => void) {
       {error && <p role="alert">{error}</p>}
       {chat && (
         <div className="notice" role="status">
-          Поиск не включён. Разблокируйте бота, нажмите «Старт» в чате и вернитесь сюда. Условия сохранены.
+          Чтобы включить поиск, откройте чат с ботом, нажмите «Старт» и повторите попытку здесь.
           <Button secondary onClick={() => openTelegram(chat)}>
             Открыть чат
           </Button>
@@ -145,121 +146,167 @@ const options: Record<string, readonly string[]> = {
   audience: catalogAudiences,
   season: clothingSeasons,
 };
+const examples = ["Джинсы M", "Платье до 70 руб.", "Тренч 52"];
+const primaryFields = ["kind", "sizeLabel", "color", "brand", "minPrice", "maxPrice"];
+const groups = [
+  ["Категория и детали", ["audience", "category", "material", "season", "text"]],
+  ["Замеры в сантиметрах", ["growth", ...Object.keys(measures)]],
+] as const;
+
 function Editor({
-  initial = {},
-  old,
-  close,
-  done,
+  initial = {}, old, close, done, standalone = false,
 }: {
   initial?: Criteria;
   old?: SavedSearch;
   close: () => void;
   done: () => void;
+  standalone?: boolean;
 }) {
+  const id = useId();
   const [text, setText] = useState("");
   const [manual, setManual] = useState<Criteria>(initial);
-  const [mode, setMode] = useState<Frequency | undefined>(old?.frequency);
+  const [frequency, setFrequency] = useState<Frequency>(() => old?.frequency ?? (Object.keys(initial).length ? defaultFrequency(initial) : "instant"));
+  const [details, setDetails] = useState(false);
+  const [checkStock, setCheckStock] = useState(false);
   const names = useNames();
   const q = parseSearch(text, manual);
-  const frequency = mode ?? defaultFrequency(q);
+  const keys = Object.keys(q);
+  const hasManual = Object.keys(clean(manual)).length > 0;
   const error = problem(q);
   const { busy, save, feedback } = useSave(done);
-  function change(k: string, v: string) {
-    setManual({ ...manual, [k]: v.split(/; ?| или /) });
+
+  // Once a chip or field is edited, move the parsed phrase into editable values.
+  // Keeping the phrase as a second source would silently restore removed criteria.
+  function replace(values: Criteria) {
+    setCheckStock(false);
+    setManual(values);
+    setText("");
+  }
+  function change(key: string, values: string[]) {
+    replace({ ...(text ? q : manual), [key]: values });
   }
   function convert(key: string) {
     const { sizeLabel, ...rest } = q;
-    setManual({ ...rest, [key]: sizeLabel });
-    setText("");
+    replace({ ...rest, [key]: sizeLabel });
   }
-  const input = (k: string) => {
-    const label = fields[k] + (k in measures || k === "growth" ? " (см)" : k.endsWith("Price") ? " (руб.)" : "");
-    const values = options[k];
+  function input(key: string) {
+    const list = options[key];
+    const values = (text ? q : manual)[key] ?? [];
+    const price = key.endsWith("Price");
+    const label = price ? (key === "minPrice" ? "Цена от, руб." : "Цена до, руб.") : fields[key];
     return (
-      <label key={k}>
+      <label key={key} className={key === "text" ? "wide" : ""}>
         {label}
-        {k === "category" ? (
-          <select value={manual[k]?.[0] ?? ""} onChange={(e) => change(k, e.target.value)}>
+        {key === "category" ? (
+          <select value={values[0] ?? ""} onChange={(e) => change(key, [e.target.value])}>
             <option value="">Любая</option>
-            {Object.entries(names).map(([v, n]) => (
-              <option key={v} value={v}>
-                {n}
-              </option>
-            ))}
+            {Object.entries(names).map(([v, n]) => <option key={v} value={v}>{n}</option>)}
           </select>
         ) : (
           <input
-            maxLength={120}
-            value={manual[k]?.join("; ") ?? ""}
-            list={values ? "choices-" + k : undefined}
-            onChange={(e) => change(k, e.target.value)}
-            placeholder={
-              k in measures ? "Например, 70–76" : k === "sizeLabel" ? "52, M или EU 40" : "Любое значение"
-            }
+            maxLength={240}
+            inputMode={price ? "decimal" : undefined}
+            value={values.join("; ")}
+            list={list ? id + key : undefined}
+            onChange={(e) => change(key, e.target.value.split(/; ?| или /))}
+            placeholder={key in measures ? "70–76" : key === "sizeLabel" ? "M или 46" : price ? "Не задана" : "Любой вариант"}
           />
         )}
-        {values && (
-          <datalist id={"choices-" + k}>
-            {values.map((v) => (
-              <option key={v} value={v} />
-            ))}
-          </datalist>
-        )}
+        {list && <datalist id={id + key}>{list.map((v) => <option key={v} value={v} />)}</datalist>}
       </label>
     );
-  };
+  }
   return (
-    <section className="saved-box search-editor">
-      <label>
-        Что мне найти?
-        <input maxLength={220} placeholder="Тренч 52" value={text} onChange={(e) => setText(e.target.value)} />
-      </label>
-      {Object.keys(q).length > 0 && (
-        <div className="search-summary" aria-live="polite">
-          <strong>{describe(q, names)}</strong>
-          <button
-            className="text-link"
-            onClick={() => {
-              setText("");
-              setManual({});
-            }}
-          >
-            Очистить
+    <section className="search-editor">
+      <div className="search-intro">
+        <div>
+          {!old && <span className="search-free">Бесплатно</span>}
+          {standalone ? <h1>Поиск вещи</h1> : <h2>{old ? "Изменить поиск" : "Уточнить поиск"}</h2>}
+          <p>{old && !old.active ? "Поиск останется на паузе, пока вы его не возобновите." :
+            "Как только вещь появится, пришлём фото и цену в Telegram."}</p>
+        </div>
+        <img src={knit} width="112" height="112" alt="" />
+      </div>
+      <div className="query-label">
+        <label htmlFor={id}>{hasManual ? "Добавить условие" : "Что ищете?"}</label>
+        {(keys.length > 0 || text) && <button onClick={() => replace({})}>Очистить</button>}
+      </div>
+      <p id={id + "-hint"} className="query-hint">
+        Пишите своими словами. Можно указать сколько угодно параметров, даже один.
+      </p>
+      <div className="query-line">
+        <Icon name="search" size={21} />
+        <input id={id} aria-describedby={id + "-hint"} maxLength={220} placeholder={hasManual ? "Например, до 50 руб." : "Например, чёрное платье M"}
+          value={text} onChange={(e) => { setCheckStock(false); setText(e.target.value); }}
+          enterKeyHint={standalone ? "search" : "done"}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            if (standalone && !error) setCheckStock(true);
+            e.currentTarget.blur();
+          }} />
+      </div>
+      <div className="query-options" aria-live="polite">
+        {!keys.length && !text.trim() ? examples.map((example) => (
+          <button key={example} onClick={() => setText(example)}>{example}</button>
+        )) : keys.map((k) => {
+          const value = describe({ [k]: q[k] }, names);
+          return (
+            <button key={k} className="query-chip" aria-label={"Убрать условие «" + value + "»"}
+              onClick={() => replace({ ...q, [k]: [] })}>
+              {value}<Icon name="close" size={14} />
+            </button>
+          );
+        })}
+      </div>
+      {error && (text.trim() || keys.length > 0) && <p className="search-error" role="status">{error}</p>}
+      <button className="query-details" aria-controls={id + "-details"} aria-expanded={details} onClick={() => setDetails(!details)}>
+        <Icon name="filter" size={19} />{details ? "Скрыть параметры" : "Размер, цвет, цена и замеры"}<Icon name="down" size={18} />
+      </button>
+      <div id={id + "-details"} hidden={!details} className="query-extra">
+        <p>Для нескольких вариантов напишите «M или L».</p>
+        <div className="query-grid">{primaryFields.map(input)}</div>
+        {q.sizeLabel?.length === 1 && /^\d+$/.test(q.sizeLabel[0]) && (
+          <div className="search-actions">
+            <span>{q.sizeLabel[0]} см вместо размера?</span>
+            <button onClick={() => convert("waistCircumference")}>Обхват талии</button>
+            <button onClick={() => convert("waist")}>Ширина по талии</button>
+          </div>
+        )}
+        {groups.map(([name, group]) => (
+          <details key={name}>
+            <summary>{name}</summary>
+            <div className="query-grid">{group.map(input)}</div>
+          </details>
+        ))}
+      </div>
+      {standalone && !error && (
+        <>
+          <button className="query-details" aria-expanded={checkStock} onClick={() => setCheckStock(!checkStock)}>
+            <Icon name="bag" size={19} />Проверить наличие<Icon name="down" size={18} />
           </button>
-        </div>
+          {checkStock && <div className="stock-preview"><Results q={q} /></div>}
+        </>
       )}
-      {q.sizeLabel?.length === 1 && /^\d+$/.test(q.sizeLabel[0]) && (
-        <div className="search-actions">
-          <span>Вместо размера</span>
-          <button onClick={() => convert("waistCircumference")}>Обхват талии</button>
-          <button onClick={() => convert("waist")}>Ширина по талии</button>
+      <fieldset className="query-time">
+        <legend>Когда сообщать?</legend>
+        <div>
+          {(["instant", "daily"] as const).map((f) => (
+            <label key={f}>
+              <input type="radio" name={id + "-time"} checked={frequency === f} onChange={() => setFrequency(f)} />
+              <Icon name={f === "instant" ? "bell" : "clock"} size={19} />
+              {f === "instant" ? "Сразу" : "Раз в день"}
+            </label>
+          ))}
         </div>
-      )}
-      {["kind", "sizeLabel", "color"].map(input)}
-      <details>
-        <summary>Другие параметры</summary>
-        <p className="small-text">
-          Варианты разделяйте точкой с запятой. Замер укажите точно, диапазоном или в строке поиска, например
-          «талия 70 ±2 см».
-        </p>
-        {Object.keys(fields).slice(3).map(input)}
-      </details>
-      <label>
-        Бесплатно в Telegram
-        <select value={frequency} onChange={(e) => setMode(e.target.value as Frequency)}>
-          <option value="instant">При появлении</option>
-          <option value="daily">В 18:00 по Минску</option>
-        </select>
-      </label>
-      <span className="small-text">Фото и цена · {cadence(frequency)}</span>
-      {error && <span role="status">{error}</span>}
-      <Button disabled={busy || !!error} onClick={() => save({ criteria: q, frequency }, old)}>
-        {old ? "Сохранить изменения" : "Сообщить бесплатно"}
+        <p>{frequency === "instant" ? "С 9:00 до 21:00 по Минску. Ночью не беспокоим." : "Одна подборка в 18:00 по Минску, если есть новинки."}</p>
+      </fieldset>
+      <Button className="query-save" disabled={busy || !!error} onClick={() => save({ criteria: q, frequency }, old)}>
+        {busy ? "Сохраняем…" : old ? "Сохранить изменения" : "Включить уведомления"}
       </Button>
       {feedback}
-      <Button ghost onClick={close}>
-        Отмена
-      </Button>
+      {standalone ? <button className="query-manage" onClick={close}>Мои поиски<Icon name="next" size={16} /></button>
+        : <Button ghost disabled={busy} onClick={close}>Отмена</Button>}
     </section>
   );
 }
@@ -284,9 +331,10 @@ export function SearchOffer({ q, empty, clear }: { q: Criteria; empty: boolean; 
         >
           ×
         </button>
-        Ищете что-то конкретное? Бесплатно сообщим, когда такая вещь появится.
-        <button className="text-link" onClick={() => go("/searches/new")}>
-          Что мне найти?
+        <button className="search-invite" onClick={() => go("/searches/new")}>
+          <img src={knit} width="60" height="60" alt="" />
+          <span><strong>Ищете конкретную вещь?</strong>Бесплатно сообщим в Telegram, когда она появится.</span>
+          <Icon name="next" size={17} />
         </button>
       </aside>
     );
@@ -307,25 +355,30 @@ export function SearchOffer({ q, empty, clear }: { q: Criteria; empty: boolean; 
     );
   const error = problem(q);
   return (
-    <aside className="saved-box">
-      {empty && <h2>Пока таких вещей нет</h2>}
-      <strong>{describe(q, names)}</strong>
-      {empty && <span>Как только появится подходящая вещь, пришлём фото и цену в Telegram.</span>}
-      <span className="small-text">{error || "Бесплатно в Telegram · " + cadence(frequency)}</span>
-      {!error && (
-        <Button secondary={!empty} disabled={busy} onClick={() => save({ criteria: q, frequency })}>
-          {empty ? "Сообщить бесплатно" : "Сообщать о новых"}
-        </Button>
-      )}
+    <aside className={"saved-box " + (empty ? "search-missing" : "search-found")}>
+      <div className="offer-copy">
+        {empty && <img src={knit} alt="" width="78" height="78" />}
+        <div>
+          {empty && <h2>Пока таких вещей нет</h2>}
+          <strong>{describe(q, names)}</strong>
+          {error ? <p role="status">{error}</p> : (
+            <p>{empty ? "Пришлём фото и цену в Telegram бесплатно" : "Бесплатно в Telegram"}
+              {frequency === "instant" ? " при поступлении" : " в 18:00 по Минску"}.</p>
+          )}
+        </div>
+      </div>
+      <div className="offer-actions">
+        {!error && (
+          <Button secondary={!empty} disabled={busy} onClick={() => save({ criteria: q, frequency })}>
+            <Icon name="bell" size={18} />{empty ? "Включить уведомления" : "Сообщать о новых"}
+          </Button>
+        )}
+        <button className="text-link" onClick={() => setEdit(true)}>
+          {empty ? "Изменить поиск" : "Настроить"}
+        </button>
+        {empty && <Button ghost onClick={clear}>Показать все вещи</Button>}
+      </div>
       {feedback}
-      <button className="text-link" onClick={() => setEdit(true)}>
-        Изменить поиск
-      </button>
-      {empty && (
-        <Button ghost onClick={clear}>
-          Показать все вещи
-        </Button>
-      )}
     </aside>
   );
 }
@@ -333,6 +386,8 @@ export function SearchOffer({ q, empty, clear }: { q: Criteria; empty: boolean; 
 function Manage({ s, reload }: { s: SavedSearch; reload: () => void }) {
   const [edit, setEdit] = useState(false);
   const { save, busy, feedback } = useSave(reload);
+  const [confirm, setConfirm] = useState(false);
+  const [show, setShow] = useState(false);
   const names = useNames();
   if (edit)
     return (
@@ -347,20 +402,36 @@ function Manage({ s, reload }: { s: SavedSearch; reload: () => void }) {
       />
     );
   return (
-    <section className="saved-box">
-      <strong>{s.item_id ? s.title : describe(s.criteria, names)}</strong>
-      <span>
-        {s.active ? "Включён" : "На паузе"} · {s.item_id ? "Один раз при освобождении" : cadence(s.frequency)}
-      </span>
-      <div className="search-actions">
-        {!s.item_id && <button onClick={() => setEdit(true)}>Изменить поиск</button>}
-        <button disabled={busy} onClick={() => save({ active: !s.active }, s)}>
-          {s.active ? "Пауза" : "Возобновить"}
-        </button>
-        <button disabled={busy} onClick={() => save({}, s, true)}>
-          Удалить
-        </button>
+    <section className="watch">
+      <div className="watch-state">
+        <Icon name={s.active ? "bell" : "clock"} size={18} />
+        {s.active ? "Включён" : "На паузе"}
       </div>
+      <h2>{s.item_id ? s.title : describe(s.criteria, names)}</h2>
+      <p>{s.item_id ? "Один раз, когда вещь освободится" : cadence(s.frequency)}</p>
+      {confirm ? (
+        <div className="search-actions">
+          <strong>Удалить этот поиск?</strong>
+          <button disabled={busy} onClick={() => setConfirm(false)}>Отмена</button>
+          <button className="remove-watch" disabled={busy} onClick={() => save({}, s, true)}>Да, удалить</button>
+        </div>
+      ) : (
+        <div className="search-actions">
+          {!s.item_id && <button disabled={busy} onClick={() => setEdit(true)}>Изменить</button>}
+          <button disabled={busy} onClick={() => save({ active: !s.active }, s)}>
+            {s.active ? "Пауза" : "Возобновить"}
+          </button>
+          <button disabled={busy} onClick={() => setConfirm(true)}>Удалить</button>
+        </div>
+      )}
+      {!s.item_id && (
+        <>
+          <button className="query-details" aria-expanded={show} onClick={() => setShow(!show)}>
+            <Icon name="search" size={18} />В наличии сейчас<Icon name="down" size={18} />
+          </button>
+          {show && <Results q={s.criteria} />}
+        </>
+      )}
       {feedback}
     </section>
   );
@@ -368,34 +439,37 @@ function Manage({ s, reload }: { s: SavedSearch; reload: () => void }) {
 
 export function Searches({ create }: { create: boolean }) {
   const { user, go } = useApp();
-  const { data, error, loading, reload } = useLoad<SavedSearch[]>(user ? endpoint : null);
+  const { data, error, loading, reload } = useLoad<SavedSearch[]>(user && !create ? endpoint : null);
   useEffect(() => {
+    if (create) return;
     const refresh = () => {
       if (!document.hidden) reload();
     };
     document.addEventListener("visibilitychange", refresh);
     return () => document.removeEventListener("visibilitychange", refresh);
-  }, [reload]);
+  }, [reload, create]);
   return (
-    <div className="page">
-      <h1>{create ? "Добавить поиск" : "Мои поиски"}</h1>
+    <div className="page narrow watch-page">
       {create ? (
-        <Editor close={() => go("/searches")} done={() => go("/searches")} />
+        <Editor standalone close={() => go("/searches")} done={() => go("/searches")} />
       ) : (
         <>
-          <Button onClick={() => go("/searches/new")}>Добавить поиск</Button>
+          <h1>Мои поиски</h1>
           {loading && <Loading />}
           <ErrorBox error={error} retry={reload} />
           {!user && <p>Откройте магазин через Telegram, чтобы увидеть свои поиски.</p>}
-          {data?.length === 0 && <p>Здесь появятся ваши поиски. Сообщения с фото и ценой бесплатны.</p>}
-          {data?.map((s) => (
-            <Manage s={s} reload={reload} key={s.id + s.version} />
-          ))}
+          {data?.length === 0 && (
+            <div className="watch-empty">
+              <img src={knit} width="128" height="128" alt="" />
+              <h2>Какую вещь вам найти?</h2>
+              <p>Опишите её один раз. Когда она появится в магазине, пришлём фото и цену в Telegram.</p>
+            </div>
+          )}
+          {data?.map((s) => <Manage s={s} reload={reload} key={s.id + s.version} />)}
+          <Button onClick={() => go("/searches/new")}><Icon name="plus" size={18} />Добавить поиск</Button>
+          <Button ghost onClick={() => go("/catalog")}>Вернуться в каталог</Button>
         </>
       )}
-      <Button ghost onClick={() => go("/catalog")}>
-        Вернуться в каталог
-      </Button>
     </div>
   );
 }
@@ -414,7 +488,7 @@ function Results({ q, ids }: { q?: Criteria; ids?: string[] }) {
     <>
       {loading && <Loading />}
       <ErrorBox error={error} retry={reload} />
-      {data?.items.length === 0 && <p>Сейчас подходящих вещей нет.</p>}
+      {data?.items.length === 0 && <p role="status">Сейчас подходящих вещей нет.</p>}
       {data?.items.map((item) => (
         <button className="search-result" key={item.id} onClick={() => go("/items/" + item.id)}>
           {item.media[0] && <img src={item.media[0].url} width="56" height="72" alt="" />}
