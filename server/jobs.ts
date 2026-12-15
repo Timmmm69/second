@@ -201,6 +201,7 @@ async function processOrders(c: PoolClient) {
     );
 }
 async function retention(c: PoolClient) {
+  await c.query("DELETE FROM shop_item_events WHERE occurred_at < now() - interval '45 days'");
   await c.query("DELETE FROM shop_funnel_events WHERE occurred_at < now() - interval '45 days'");
   const expiredDrafts = (await c.query("SELECT user_id FROM checkout_drafts WHERE updated_at<clock_timestamp()-interval '7 days' ORDER BY user_id")).rows;
   for (const draft of expiredDrafts) {
@@ -248,6 +249,7 @@ async function retention(c: PoolClient) {
     await c.query("DELETE FROM saved_searches WHERE user_id=$1",[request.user_id]);
     await c.query("DELETE FROM search_dialogs WHERE user_id=$1",[request.user_id]);
     await c.query("DELETE FROM delivery_attempts WHERE event_id IN (SELECT id FROM outbox_events WHERE recipient_id=$1 AND event_type IN ('SEARCH_ALERT','SEARCH_REPLY'))",[request.user_id]);
+    await c.query("UPDATE orders SET shop_source=NULL WHERE user_id=$1 AND shop_source IS NOT NULL",[request.user_id]);
     await c.query("DELETE FROM outbox_events WHERE recipient_id=$1 AND event_type IN ('SEARCH_ALERT','SEARCH_REPLY')",[request.user_id]);
     if (hasOpen) {
       await c.query(

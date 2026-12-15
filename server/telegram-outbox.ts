@@ -59,6 +59,14 @@ export async function outboxMessage(c: PoolClient, row: OutgoingEvent) {
     return message?{message,orderId}:skip("SEARCH_CHANGED");
   }
   if (!reply && !row.allow_bot) return skip("CONTACT_PERMISSION_MISSING");
+  if(type==="SHOP_WEEK") {
+    if(row.recipient_role!=="OWNER" || row.bot_channel!=="available" ||
+      !(await c.query("SELECT 1 FROM shop_digest WHERE owner_id=$1",[row.recipient_id])).rowCount)
+      return skip("DIGEST_DISABLED");
+    const text=(payload as {text?:string}).text;
+    if(!text || localDate(new Date())!==localDate(row.created_at)) return skip("DIGEST_EXPIRED");
+    return {message:{text,reply_markup:{inline_keyboard:[]}} as TelegramMessage,orderId};
+  }
   if (owner && row.recipient_role !== "OWNER") return skip("STAFF_ACCESS_REVOKED");
   if (!reply && !owner && !reminder && !orderTypes.has(type)) return skip("UNKNOWN_EVENT");
   const settings = (await c.query("SELECT value FROM store_settings WHERE id=true")).rows[0]?.value;

@@ -1,3 +1,4 @@
+import { queueDigest } from "./analytics-digest.js";
 import { scheduleSearches } from "./search-delivery.js";
 import { tick,processOutbox } from "./jobs.js";
 import { exportShopEvents } from "./shop-analytics.js";
@@ -28,6 +29,7 @@ while (!stopping) {
         .catch(() => console.error(JSON.stringify({ event: "telegram_import_deferred" })))
         .finally(() => { importing = undefined; });
     }
+    await tx(c=>queueDigest(c)).catch(()=>console.error(JSON.stringify({event:"weekly_digest_deferred"})));
     await exportShopEvents().catch(() => console.error(JSON.stringify({ event: "analytics_export_deferred" })));
   } catch (e) {
     process.stderr.write(

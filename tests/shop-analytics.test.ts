@@ -5,7 +5,7 @@ import Fastify from "fastify";
 import { config, loadConfig } from "../server/config.js";
 import { pool } from "../server/db.js";
 import { migrate } from "../server/migrate.js";
-import { exportShopEvents, registerShopAnalytics } from "../server/shop-analytics.js";
+import { exportShopEvents, registerShopAnalytics, orderSource } from "../server/shop-analytics.js";
 import { shopSource } from "../shared/shop-analytics.js";
 
 after(async () => { await pool.end(); });
@@ -25,10 +25,14 @@ test("production intake deduplicates visits and exports only contracted fields w
   await migrate();
   const app = Fastify();
   const visit = randomUUID();
+  const first=randomUUID(),second=randomUUID();
+  for(const id of [first,second]) await pool.query(`INSERT INTO items(id,sku,title,category,price_minor,publication,physical)
+    VALUES($1::uuid,$1::uuid::text,'Test','outerwear',1200,'PUBLISHED','AVAILABLE')`,[id]);
   const prev = { production: config.production, shopPostHog: config.shopPostHog };
   Object.assign(config, { production: true, shopPostHog: { token: "phc_synthetic_for_test_only", origin: "https://example.invalid" } });
   t.after(async () => {
     Object.assign(config, prev); await app.close();
+    await pool.query("DELETE FROM items WHERE id=ANY($1::uuid[])",[[first,second]]);
     await pool.query("DELETE FROM shop_funnel_events WHERE visit_id=$1", [visit]);
   });
   app.addHook("preHandler", async req => {
@@ -53,6 +57,16 @@ test("production intake deduplicates visits and exports only contracted fields w
   await exportShopEvents();
   await exportShopEvents();
   assert.equal(payloads.length, 2);
+  for (const itemId of [first,first,second]) {
+    const response=await app.inject({...request,payload:{...request.payload,event:"product_viewed",itemId}});
+    assert.equal(response.statusCode,204);
+  }
+  assert.equal((await pool.query("SELECT * FROM shop_item_events WHERE visit_id=$1",[visit])).rowCount,2);
+  assert.equal(await count(),2);
+  const source={actor:{role:"BUYER"},headers:{},body:{consentedSource:"shop_qr"}};
+  assert.equal(await orderSource(source as any),"shop_qr");
+  assert.equal(await orderSource({...source,headers:{dnt:"1"}} as any),undefined);
+  assert.equal(await orderSource({...source,body:{consentedSource:"phone number"}} as any),undefined);
   const event = payloads[1].batch.find((value: any) => value.properties.distinct_id === visit);
   assert.equal(payloads[0].batch.find((value: any) => value.properties.distinct_id === visit).uuid, event.uuid);
   assert.deepEqual(event.properties, { distinct_id: visit, channel: "browser", source: "unmarked", app: "luchok_shop",

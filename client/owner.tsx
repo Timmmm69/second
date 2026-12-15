@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import OwnerAnalytics from "./owner-analytics";
 import { api, command } from "./api";
 import { useApp } from "./context";
 import { defaultBuyerGuide } from "../shared/buyer-guide";
@@ -19,7 +20,6 @@ import {
 import {
   date,
   methodNames,
-  money,
   type Category,
   type Carrier,
   type Settings,
@@ -52,6 +52,7 @@ export default function Owner() {
   const { path, go, demo } = useApp();
   const requestedTab = path.split("/")[2] || "settings";
   const tab = demo && requestedTab === "analytics" ? "settings" : requestedTab;
+  if (tab === "analytics") return <OwnerAnalytics />;
   return (
     <div className="page narrow owner-page">
       <h1>Управление</h1>
@@ -75,11 +76,9 @@ export default function Owner() {
           </button>
         ))}
       </div>
-      <div className="workspace-intro"><Icon name={{settings:"pin",analytics:"orders",categories:"bag",staff:"person",audit:"orders",operations:"settings"}[tab] || "settings"} /><div><h2>{{settings:"Настройки магазина",analytics:"Аналитика",categories:"Структура каталога",staff:"Команда магазина",audit:"История действий",operations:"Состояние сервисов"}[tab]}</h2><p>{{settings:"Проверяйте изменения перед сохранением. Утверждение документов выполняется отдельно.",analytics:"Обращения покупателей и результаты выдачи. Даты по Минску.",categories:"Категории используются в каталоге и редакторе вещей.",staff:"Приглашайте сотрудников по проверенному Telegram ID и управляйте доступом.",audit:"Найдите действие по сотруднику, объекту или дате.",operations:"Проверьте диск, уведомления и открытые проблемы."}[tab]}</p></div></div>
+      <div className="workspace-intro"><Icon name={{settings:"pin",categories:"bag",staff:"person",audit:"orders",operations:"settings"}[tab] || "settings"} /><div><h2>{{settings:"Настройки магазина",categories:"Структура каталога",staff:"Команда магазина",audit:"История действий",operations:"Состояние сервисов"}[tab]}</h2><p>{{settings:"Проверяйте изменения перед сохранением. Утверждение документов выполняется отдельно.",categories:"Категории используются в каталоге и редакторе вещей.",staff:"Приглашайте сотрудников по проверенному Telegram ID и управляйте доступом.",audit:"Найдите действие по сотруднику, объекту или дате.",operations:"Проверьте диск, уведомления и открытые проблемы."}[tab]}</p></div></div>
       {tab === "settings" ? (
         <StoreSettings />
-      ) : tab === "analytics" ? (
-        <OwnerAnalytics />
       ) : tab === "categories" ? (
         <CategorySettings />
       ) : tab === "staff" ? (
@@ -132,94 +131,6 @@ function TelegramChannel() {
         </>)}
       </div>
     </details>
-  </section>;
-}
-interface OwnerReport {
-  searches?:{active:number;popular:string[];sent:number;opened:number;requests:number};
-  days: 7 | 30;
-  steps: Record<string, number>;
-  sources: Record<string, number>;
-  firstDay: string;
-  lastDay: string;
-  orders: number;
-  buyers: number;
-  pickupOrders: number;
-  belpostOrders: number;
-  europostOrders: number;
-  verifiedOrders: number;
-  pickupItems: number;
-  deliveredItems: number;
-  handedOverMinor: number;
-  receivedReturnItems: number;
-}
-
-const visitSteps = [
-  ["shop_opened", "Открыли магазин"],
-  ["product_viewed", "Посмотрели карточку"],
-  ["selection_added", "Добавили вещь в подборку"],
-  ["checkout_started", "Начали оформление"],
-  ["order_submitted", "Получили подтверждение создания заявки"],
-  ["search_no_results", "Столкнулись с пустой выдачей поиска"],
-] as const;
-const sourceNames: Record<string, string> = {
-  unmarked: "Без метки",
-  telegram_new_arrivals: "Telegram · новые поступления",
-  telegram_minsk_mir: "Telegram · Минск Мир",
-  instagram_profile: "Профиль Instagram",
-  shop_qr: "QR-код магазина",
-};
-function OwnerAnalytics() {
-  const [days, setDays] = useState<7 | 30>(7);
-  const { data, error, loading, reload } = useLoad<OwnerReport>(
-    `/owner/analytics?days=${days}`,
-  );
-  return <section aria-label="Аналитика магазина">
-    <div className="chips" aria-label="Период отчёта">
-      {([7, 30] as const).map((value) => (
-        <button key={value} aria-pressed={days === value}
-          className={days === value ? "selected" : ""}
-          onClick={() => setDays(value)}>
-          {value} дней
-        </button>
-      ))}
-    </div>
-    <ErrorBox error={error} retry={reload} />
-    {loading ? <Loading /> : !error && data?.days === days && <>
-      <p className="small-text">{data.firstDay.split("-").reverse().join(".")} – {data.lastDay.split("-").reverse().join(".")}</p>
-      <section className="detail-section">
-        {data.searches && <>
-          <h3>Мои поиски · {data.searches.active} активных</h3>
-          <p>Сейчас без совпадений — {data.searches.popular.join(", ")||"нет данных"}</p>
-          <p>Сообщений — {data.searches.sent} · Переходов — {data.searches.opened} · Заявок — {data.searches.requests}</p>
-          <p className="small-text">Переходы с согласия покупателя. Заявки на вещи из сообщения в течение суток после перехода.</p>
-        </>}
-        <h3>Новые заявки · {data.orders}</h3>
-        <Summary label="Уникальных покупателей с заявкой">{data.buyers}</Summary>
-        <Summary label="Бронь с примеркой">{data.pickupOrders}</Summary>
-        <Summary label="Белпочта">{data.belpostOrders}</Summary>
-        <Summary label="Европочта">{data.europostOrders}</Summary>
-      </section>
-      <section className="detail-section">
-        <h3>Результаты за период</h3>
-        <Summary label="Заявок с подтверждённым наличием">{data.verifiedOrders}</Summary>
-        <Summary label="Вещей выдано в магазине">{data.pickupItems}</Summary>
-        <Summary label="Вещей вручено почтой">{data.deliveredItems}</Summary>
-        <Summary label="Стоимость выданных вещей">{money(data.handedOverMinor)}</Summary>
-        <Summary label="Вещей принято обратно">{data.receivedReturnItems}</Summary>
-        <p className="small-text">Выдачи учтены по дате получения покупателем и ценам в заявке. Оплата проходит отдельно. Возвраты включают вещи, которые магазин получил от покупателя или перевозчика.</p>
-      </section>
-      <section className="detail-section">
-        <h3>Визиты по действиям</h3>
-        <p className="small-text">Только посетители, разрешившие статистику. Одно действие учитывается один раз за визит во вкладке. Шаги можно проходить в разном порядке.</p>
-        {visitSteps.map(([event, label]) =>
-          <Summary key={event} label={label}>{data.steps[event] ?? 0}</Summary>)}
-      </section>
-      {Object.keys(data.sources).length > 0 && <section className="detail-section">
-        <h3>Откуда открыли магазин</h3>
-        {Object.entries(data.sources).sort((a, b) => b[1] - a[1]).map(([source, visits]) =>
-          <Summary key={source} label={sourceNames[source] ?? "Другой источник"}>{visits}</Summary>)}
-      </section>}
-    </>}
   </section>;
 }
 function StoreSettings() {

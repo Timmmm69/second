@@ -62,7 +62,8 @@ test("opted-in buyer funnel sends one private event per step and waits for the s
   for (const row of records) {
     expect(row.referer).toBeNull();
     expect(row.data).toEqual({ event: expect.any(String), visit: expect.stringMatching(/^[0-9a-f-]{36}$/i),
-      channel: "browser", consent: true, source: "instagram_profile" });
+      channel: "browser", consent: true, source: "instagram_profile",
+      ...(["product_viewed","selection_added"].includes(String(row.data.event)) ? {itemId: expect.any(String)} : {}) });
   }
   expect(unexpectedRequests).toEqual([]);
 });
@@ -103,7 +104,7 @@ for (const mode of ["OWNER", "STAFF", "dev", "disabled", "global-privacy"] as co
     const role = mode === "OWNER" || mode === "STAFF" ? mode : "BUYER";
     const { records } = await mockShop(page, browserName, role, mode === "dev", mode !== "disabled");
     await page.addInitScript(globalPrivacy => {
-      localStorage.setItem("luchok:usage-consent-v1", "yes");
+      localStorage.setItem("luchok:usage-consent-v2", "yes");
       if (globalPrivacy) Object.defineProperty(navigator, "globalPrivacyControl", { get: () => true });
     }, mode === "global-privacy");
     await page.goto(catalogPath);
@@ -116,7 +117,7 @@ for (const mode of ["OWNER", "STAFF", "dev", "disabled", "global-privacy"] as co
 for (const role of ["BUYER", "OWNER"] as const) {
   test("a Telegram launch waits for the verified " + role + " identity before tracking", async ({ page, browserName }) => {
     const { records } = await mockShop(page, browserName);
-    await page.addInitScript(() => localStorage.setItem("luchok:usage-consent-v1", "yes"));
+    await page.addInitScript(() => localStorage.setItem("luchok:usage-consent-v2", "yes"));
     await page.route("**/api/auth/me", route => route.fulfill({ json: { user: null, dev: false } }));
     let releaseLogin!: () => void;
     const hold = new Promise<void>(resolve => { releaseLogin = resolve; });

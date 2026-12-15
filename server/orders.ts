@@ -1,3 +1,4 @@
+import { orderSource } from "./shop-analytics.js";
 import { invalidateCheckout, recipientProfile, saveRecipientProfile } from "./checkout-data.js";
 import { orderingIssue, publicSettings } from "./public-settings.js";
 import { orderRecipient, recipientErrors } from "../shared/checkout.js";
@@ -443,7 +444,7 @@ export async function createLease(
     return { id, expiresAt, items: snapshots, rules: publicSettings(settings) };
   });
 }
-export async function confirmOrder(actor: Actor, key: unknown, raw: unknown) {
+export async function confirmOrder(actor: Actor, key: unknown, raw: unknown, source?: string) {
   const orderInput = recipientSchema.extend({
       method: z.enum(["PICKUP", "BELPOST", "EUROPOST"]),
       termsAccepted: z.literal(true),
@@ -490,7 +491,7 @@ export async function confirmOrder(actor: Actor, key: unknown, raw: unknown) {
       cancelBy = addOpenHours(at, 8, settings.calendar);
     const o = (
       await c.query(
-        "INSERT INTO orders(id,user_id,method,total_minor,recipient_enc,rule_snapshot,verify_by,cancel_by,buyer_snapshot_enc) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *",
+        "INSERT INTO orders(id,user_id,method,total_minor,recipient_enc,rule_snapshot,verify_by,cancel_by,buyer_snapshot_enc,shop_source) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
         [
           id,
           actor.id,
@@ -501,6 +502,7 @@ export async function confirmOrder(actor: Actor, key: unknown, raw: unknown) {
           verifyBy,
           cancelBy,
           encrypt({ telegramId: String(buyer.telegram_id), displayName: buyer.display_name, username: buyer.username || undefined }),
+          source ?? null,
         ],
       )
     ).rows[0];
@@ -937,7 +939,7 @@ export async function registerOrders(app: FastifyInstance) {
     }),
   );
   app.post("/orders", async (r) =>
-    confirmOrder(actor(r), r.headers["idempotency-key"], r.body),
+    confirmOrder(actor(r), r.headers["idempotency-key"], r.body, await orderSource(r)),
   );
   app.get("/operations/:key", async (r) => {
     const key = z
@@ -1680,7 +1682,10 @@ export async function registerOrders(app: FastifyInstance) {
           : "Продажа отменена: вернуть после осмотра",
       );
       await c.query(
-        "UPDATE availability_operations SET state=$2,completed_at=now() WHERE id=$1",
+        `UPDATE availability_operations SET state=$2,completed_at=now(),
+          sold_prices=CASE WHEN $2='SOLD' THEN
+            (SELECT jsonb_object_agg(i.id::text,i.price_minor) FROM items i WHERE i.id=ANY(availability_operations.item_ids))
+          END WHERE id=$1`,
         [op.id, body.sold ? "SOLD" : "CANCELLED"],
       );
       if (!body.sold)

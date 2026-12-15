@@ -10,7 +10,8 @@ const campaigns = {
   instagram_profile: ["instagram", "social", "profile"],
   shop_qr: ["offline", "qr", "shop"],
 } as const;
-export type ShopSource = keyof typeof campaigns | "unmarked";
+export type ShopSource = keyof typeof campaigns | "unmarked" | `ad_${string}`;
+export const campaignCode = /^ad_[0-9a-f]{16}$/;
 export const shopSources = ["unmarked", ...Object.keys(campaigns)] as [ShopSource, ...ShopSource[]];
 
 function telegramFragment(url: URL) {
@@ -28,7 +29,7 @@ export function shopSource(url: URL, telegramInit = ""): ShopSource {
   const target = new URLSearchParams(telegramInit || fragment.get("tgWebAppData") || "").get("start_param") ??
     url.searchParams.get("tgWebAppStartParam") ?? fragment.get("tgWebAppStartParam");
   const tagged = target?.startsWith("src_") ? target.slice(4) : undefined;
-  if (tagged && Object.hasOwn(campaigns, tagged)) return tagged as ShopSource;
+  if (tagged && (Object.hasOwn(campaigns, tagged) || campaignCode.test(tagged))) return tagged as ShopSource;
   for (const [source, values] of Object.entries(campaigns)) {
     if (["utm_source", "utm_medium", "utm_campaign"].every((name, i) =>
       url.searchParams.getAll(name).length === 1 && url.searchParams.get(name) === values[i]))

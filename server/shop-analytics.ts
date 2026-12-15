@@ -1,19 +1,39 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyRequest, FastifyInstance } from "fastify";
 import { z } from "zod";
-import { shopEvents, shopSources } from "../shared/shop-analytics.js";
+import { campaignCode, shopEvents, shopSources } from "../shared/shop-analytics.js";
 import { config } from "./config.js";
 import { pool } from "./db.js";
 
 const eventSchema = z.object({
   visit: z.uuid(), event: z.enum(shopEvents), channel: z.enum(["browser", "telegram"]),
-  source: z.enum(shopSources), consent: z.literal(true),
+  source: z.union([z.enum(shopSources),z.string().regex(campaignCode)]), itemId: z.uuid().optional(), consent: z.literal(true),
 }).strict();
 
+async function knownSource(source: string) {
+  if (!campaignCode.test(source)) return (shopSources as readonly string[]).includes(source);
+  return Boolean((await pool.query("SELECT 1 FROM shop_campaigns WHERE code=$1", [source])).rowCount);
+}
+
+// Only a validated campaign label, never a visit ID. Optional and outside the idempotency hash.
+export async function orderSource(req: FastifyRequest) {
+  if (!config.production || req.actor?.role !== "BUYER" || req.headers.dnt === "1" || req.headers["sec-gpc"] === "1") return;
+  const raw = (req.body as { consentedSource?: unknown } | null)?.consentedSource;
+  if (typeof raw === "string" && raw.length <= 40 && await knownSource(raw).catch(() => false)) return raw;
+}
+
 export function registerShopAnalytics(app: FastifyInstance) {
-  app.post("/shop-analytics", { bodyLimit: 512, config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
+  app.post("/shop-analytics", { bodyLimit: 512, config: { rateLimit: { max: 180, timeWindow: "1 minute" } } }, async (req, reply) => {
     if (config.production && !(req.actor && req.actor.role !== "BUYER") &&
         req.headers.dnt !== "1" && req.headers["sec-gpc"] !== "1") {
       const data = eventSchema.parse(req.body);
+      if (!await knownSource(data.source)) return reply.code(204).send();
+      if (data.itemId && (data.event === "product_viewed" || data.event === "selection_added")) {
+        await pool.query(
+          `INSERT INTO shop_item_events(item_id,visit_id,event)
+           SELECT id,$2,$3 FROM items WHERE id=$1 AND publication='PUBLISHED' ON CONFLICT DO NOTHING`,
+          [data.itemId, data.visit, data.event],
+        );
+      }
       await pool.query(
         `INSERT INTO shop_funnel_events (visit_id,event,channel,source,export_after)
          VALUES ($1,$2,$3,$4,CASE WHEN $5::boolean THEN now() END)

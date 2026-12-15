@@ -1,3 +1,4 @@
+import { consentedSource } from "./shop-analytics";
 import { catalogCriteria } from "../shared/search.js";
 import { Notice, Searches, SearchOffer, Unavailable } from "./searches";
 import { catalogAudiences, productColor, productSize } from "../shared/catalog-attributes.js";
@@ -630,7 +631,7 @@ function ItemPage({ id,fresh }: { id: string; fresh?:boolean }) {
   });
   const { data, error, loading, reload } = useLoad<Item>(cachedDetail ? null : `/items/${id}`);
   const confirmed = data ?? cachedDetail;
-  useEffect(() => { if (confirmed?.id === id) track("product_viewed"); }, [confirmed?.id, id, track]);
+  useEffect(() => { if (confirmed?.id === id) track("product_viewed", id); }, [confirmed?.id, id, track]);
   const item = confirmed ?? (error ? undefined : catalogItem);
   useEffect(() => {
     if (!data) return;
@@ -1189,7 +1190,7 @@ function Checkout() {
       const { key, ...snapshot } = operation;
       try {
         const order = await command<Order>("/orders", {
-          ...session.snapshot().draft, ...session.orderMetadata(), ...snapshot, termsAccepted: true,
+          ...session.snapshot().draft, ...session.orderMetadata(), ...snapshot, termsAccepted: true, consentedSource: consentedSource(),
         }, "POST", key);
         complete(order);
       } catch (e) {

@@ -191,8 +191,8 @@ function App() {
   const resolvedIdentity = initData ? authenticatedInit === initData && Boolean(user) : !telegramLaunch;
   const allowStats = resolvedIdentity && settings?.usageAnalytics === true && !staff && !authLoading && !authError && !dev &&
     import.meta.env.VITE_PUBLIC_DEMO !== "1" && (!user || user.role === "BUYER");
-  const track = useCallback((event: ShopEvent) => {
-    if (allowStats && consent === "yes") captureShopEvent(event, shopSource(entryUrl, initData), initData ? "telegram" : "browser");
+  const track = useCallback((event: ShopEvent, itemId?: string) => {
+    if (allowStats && consent === "yes") captureShopEvent(event, shopSource(entryUrl, initData), initData ? "telegram" : "browser", itemId);
   }, [allowStats, consent, entryUrl, initData]);
   useEffect(() => { track("shop_opened"); }, [track]);
   const changeConsent = (allow: boolean) => setConsent(setUsageConsent(allow));
@@ -597,7 +597,7 @@ function App() {
         setSelectionIds(unique);
         setItems(fetched.filter((i): i is Item => i !== null));
       }
-      if (unique.some(id => !selectionIds.includes(id))) track("selection_added");
+      for (const id of unique) if (!selectionIds.includes(id)) track("selection_added", id);
       saveLocal("selection", unique);
     },
     [user, selectionIds, track],
@@ -697,7 +697,7 @@ function App() {
         </aside> : dev && <aside className="preview-note" role="note">Локальная тестовая среда</aside>}
         {allowStats && consent === null && (
           <aside className="usage-choice" aria-label="Настройка статистики">
-            <span>Разрешить статистику магазина? Сохраним шаги по каталогу и оформлению без контактных данных. Данные хранятся в магазине. При включённой интеграции эти же события передаются в PostHog.</span>
+            <span>Разрешить статистику магазина? Учтём просмотры вещей, корзину и шаги оформления. В заявке сохраним метку источника перехода. При включённом экспорте в PostHog уходят только шаги и источник без контактов и вещей.</span>
             <div><button onClick={() => changeConsent(true)}>Разрешить</button><button onClick={() => changeConsent(false)}>Отказаться</button></div>
           </aside>
         )}
