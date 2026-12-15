@@ -365,7 +365,7 @@ function Catalog() {
             <input
               id={searchId}
               type="search"
-              placeholder="Название, бренд, цвет, артикул"
+              placeholder="Джинсы M до 50 руб."
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
@@ -437,7 +437,7 @@ function Catalog() {
       ) : !items.length && !error ? (
         hasConditions && import.meta.env.VITE_PUBLIC_DEMO!=="1" ? null :
         <Empty title="Пока ничего не нашли" action={<Button secondary onClick={clearSearch}>Показать все вещи</Button>}>
-          Попробуйте ослабить условие поиска.
+          Попробуйте другой запрос или уберите один из фильтров.
         </Empty>
       ) : (
         <div className="product-grid" ref={gridRef}>

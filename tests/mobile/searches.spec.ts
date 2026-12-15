@@ -52,22 +52,24 @@ test("free search from catalog, declined permission, measurements, management an
   await button("Найти вещи").click();
   await expect(page.getByText("тренч · Размер 52")).toBeVisible();
   await expect(button("Обхват талии")).toHaveCount(0);
-  await button("Сообщить бесплатно").scrollIntoViewIfNeeded();
+  await button("Включить уведомления").scrollIntoViewIfNeeded();
   await screenshot(page, info, "empty-search");
-  await button("Сообщить бесплатно").click();
+  await button("Включить уведомления").click();
   await expect(button("Открыть чат")).toBeVisible();
   expect(search).toBeUndefined();
   await button("Изменить поиск").click();
+  await button("Размер, цвет, цена и замеры").click();
   await button("Ширина по талии").click();
-  await expect(page.getByText(/Талия, полуобхват 52 см/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Талия, полуобхват 52 см/ })).toBeVisible();
   canWrite = true;
-  await button("Сообщить бесплатно").click();
+  await button("Включить уведомления").click();
   await button("Пауза").click();
   await button("Возобновить").click();
   await expect(button("Пауза")).toBeVisible();
   expect((search as SavedSearch | undefined)?.criteria).toEqual({ kind: ["тренч"], waist: ["52"] });
   await screenshot(page, info, "saved");
   await button("Удалить").click();
+  await button("Да, удалить").click();
   await expect(button("Пауза")).toHaveCount(0);
   await button("Вернуться в каталог").click();
   await input.fill("платье");
@@ -91,6 +93,46 @@ test("free search from catalog, declined permission, measurements, management an
   expect(mobile.pageErrors).toEqual([]);
 });
 
+test("a first search can start with an example, refine its size, and choose a daily message", async ({ page, browserName }, info) => {
+  const mobile = await installMobileMocks(page, browserName);
+  await page.route("**/api/auth/me", route => route.fulfill({ json: { user: { id: "test", role: "BUYER" }, dev: false } }));
+  await page.route("**/api/me/contact-preference", route => route.fulfill({ json: { channel: "available" } }));
+  let search: SavedSearch | undefined;
+  await page.route("**/api/me/searches", async route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: search ? [search] : [] });
+    search = { id: "first", active: true, version: 1, ...route.request().postDataJSON() };
+    await route.fulfill({ json: { search } });
+  });
+  await page.goto("/#/searches/new");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const save = button("Включить уведомления");
+  await expect(save).toBeDisabled();
+  await expect(page.getByText("Бесплатно", { exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Что ищете?" })).toHaveAccessibleDescription(/своими словами.*даже один/);
+  await screenshot(page, info, "first-search");
+  await button("Джинсы M").click();
+  await button("Проверить наличие").click();
+  await expect(page.locator(".stock-preview .search-result").first()).toBeVisible();
+  expect(search).toBeUndefined();
+  await button("Убрать условие «Размер M»").click();
+  await page.getByLabel("Добавить условие").fill("L до 50 руб.");
+  await button("Размер, цвет, цена и замеры").click();
+  await page.getByLabel("Цена от, руб.").fill("60");
+  await expect(save).toBeDisabled();
+  await page.getByLabel("Цена от, руб.").fill("20");
+  await button("Скрыть параметры").click();
+  await page.getByText("Раз в день", { exact: true }).click();
+  await save.click();
+  await expect(button("Пауза")).toBeVisible();
+  expect(search?.frequency).toBe("daily");
+  expect(search?.criteria).toEqual({ kind: ["джинсы"], sizeLabel: ["L"], minPrice: ["20"], maxPrice: ["50"] });
+  await button("Удалить").click();
+  await button("Отмена").click();
+  await expect(button("Изменить")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(mobile.pageErrors).toEqual([]);
+});
+
 test("empty store and load failure never offer an unrestricted subscription", async ({ page, browserName }) => {
   await installMobileMocks(page, browserName);
   await page.route(/\/api\/catalog(?:\?.*)?$/, (route) =>
@@ -98,14 +140,14 @@ test("empty store and load failure never offer an unrestricted subscription", as
   );
   await page.goto("/#/catalog");
   await expect(page.getByText("Пока ничего не нашли")).toBeVisible();
-  await expect(page.getByText("Сообщить бесплатно")).toHaveCount(0);
+  await expect(page.getByText("Включить уведомления")).toHaveCount(0);
   await page.route(/\/api\/catalog(?:\?.*)?$/, (route) =>
     route.fulfill({ status: 422, json: { message: "Ошибка каталога" } }),
   );
   await page.getByRole("searchbox").fill("тренч 52");
   await page.getByRole("button", { name: "Найти вещи" }).click();
   await expect(page.getByText("Ошибка каталога")).toBeVisible();
-  await expect(page.getByText("Сообщить бесплатно")).toHaveCount(0);
+  await expect(page.getByText("Включить уведомления")).toHaveCount(0);
 });
 test("an alert opens a sold item directly without offering a release watch", async ({ page, browserName }) => {
   const { items } = await installMobileMocks(page, browserName);
@@ -122,6 +164,6 @@ test("an alert opens a sold item directly without offering a release watch", asy
   await expect(page.getByText("Сейчас недоступно")).toBeVisible();
   await expect(page.getByText("Сообщить, если освободится")).toHaveCount(0);
   await page.getByRole("button", { name: "Искать похожие" }).click();
-  await expect(page.getByLabel("Что мне найти?")).toBeVisible();
+  await expect(page.getByLabel("Добавить условие")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
