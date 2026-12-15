@@ -108,8 +108,17 @@ test("phone report keeps section and period, drills into stock and downloads a w
   await expect(page.locator(".ar-chart button")).toHaveCount(6);
   await click("Даты");
   await expect(page.getByLabel("С", { exact: true })).toBeVisible();
+  const excel = page.getByRole("button", { name: "Скачать Excel" });
+  const menu = page.getByRole("dialog", { name: "Действия с отчётом" });
+  await expect(excel).toBeHidden();
+  await click("Ещё");
+  await expect(menu).toBeVisible();
+  await menu.getByRole("button", { name: "Закрыть" }).click();
+  await expect(excel).toBeHidden();
+  await click("Ещё");
   const download = page.waitForEvent("download", { timeout: 12000 });
-  await click("Excel ↓");
+  await excel.click();
+  await expect(menu).toBeHidden();
   const file = await download;
   expect(file.suggestedFilename()).toMatch(/\.xlsx$/);
   expect(await file.failure()).toBeNull();

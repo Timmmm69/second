@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ageAt, channels, groupByLabel, sources, type Report } from "../shared/owner-report";
 import { useApp } from "./context";
-import { Copy, ErrorBox, Loading, useLoad } from "./ui";
+import { Copy, ErrorBox, Icon, Loading, Sheet, useLoad } from "./ui";
 import {
   byn,
   short,
@@ -636,27 +636,44 @@ function Work({ d }: { d: Report }) {
   );
 }
 
-function Download({ d }: { d: Report }) {
+function ReportActions({ d }: { d: Report }) {
+  const [visible, show] = useState(false);
   const [busy, set] = useState(false),
     { toast } = useApp();
   return (
-    <button
-      className="ar-link"
-      disabled={busy}
-      onClick={async () => {
-        set(true);
-        try {
-          const { workbook } = await import("./analytics-export");
-          await workbook(d).toFile("Лучок " + d.firstDay + " — " + d.lastDay + ".xlsx");
-        } catch {
-          toast("Не удалось выгрузить Excel. Попробуйте открыть в браузере.");
-        } finally {
-          set(false);
-        }
-      }}
-    >
-      {busy ? "Готовим…" : "Excel ↓"}
-    </button>
+    <>
+      <button className="ar-link" aria-haspopup="dialog" onClick={() => show(true)}>
+        Ещё <Icon name="down" size={16} />
+      </button>
+      {visible && (
+        <Sheet title="Действия с отчётом" onClose={() => show(false)}>
+          <p>
+            За период с {d.firstDay.split("-").reverse().join(".")} по{" "}
+            {d.lastDay.split("-").reverse().join(".")}
+          </p>
+          <div className="menu-list">
+            <button
+              disabled={busy}
+              onClick={async () => {
+                set(true);
+                try {
+                  const { workbook } = await import("./analytics-export");
+                  await workbook(d).toFile("Лучок " + d.firstDay + " — " + d.lastDay + ".xlsx");
+                  show(false);
+                } catch {
+                  toast("Не удалось выгрузить Excel. Попробуйте открыть в браузере.");
+                } finally {
+                  set(false);
+                }
+              }}
+            >
+              <Icon name="orders" />
+              {busy ? "Готовим файл…" : "Скачать Excel"}
+            </button>
+          </div>
+        </Sheet>
+      )}
+    </>
   );
 }
 
@@ -676,7 +693,7 @@ function View({ query, tab, open }: { query: string; tab: number; open: (i: numb
               " – "}
           {short(d.lastDay)}.{d.lastDay.slice(0, 4)} · Минск
         </small>
-        <Download d={d} />
+        <ReportActions d={d} />
       </div>
       <div className="ar-tabs" role="group" aria-label="Раздел аналитики">
         {tabs.map((label, i) => (
