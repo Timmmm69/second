@@ -108,6 +108,11 @@ export function Icon({ name, size = 22 }: { name: string; size?: number }) {
         <path d="M12 8v5M12 16v1" />
       </>
     ),
+
+    warning: <path d="M12 3 2 21h20L12 3Zm0 6v5m0 3v.2"/>,
+    undo: <path d="M9 5 3 11l6 6m-6-6h12a6 6 0 0 1 0 12" transform="translate(0 -2)"/>,
+    pulse: <path d="M2 12h5l3-8 4 16 3-8h5"/>,
+    chart: <path d="M4 4v16h17M9 15v-4m5 4V5m5 10V8"/>,
     refresh: (
       <>
         <path d="M20 7A9 9 0 1 0 21 15M20 2v6h-6" />
@@ -945,16 +950,17 @@ export function useLoad<T>(path: string | null, refreshKey: unknown = 0) {
   return { data, setData, error, loading, reload: refresh };
 }
 export function Copy({
+  compact = false,
   value,
   label = "Скопировать",
 }: {
   value: string;
   label?: string;
+  compact?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   return (
-    <Button
-      ghost
+    <button type="button" className={compact?"copy-small":"button ghost"} aria-label={copied?"Скопировано":label} title={copied?"Скопировано":label}
       onClick={() => {
         if (!navigator.clipboard?.writeText) {
           window.prompt("Скопируйте текст", value);
@@ -969,8 +975,8 @@ export function Copy({
           .catch(() => window.prompt("Скопируйте текст", value));
       }}
     >
-      <Icon name="copy" size={18} />
-      {copied ? "Скопировано" : label}
-    </Button>
+      <Icon name={copied?"check":"copy"} size={17} />
+      {!compact && (copied ? "Скопировано" : label)}
+    </button>
   );
 }

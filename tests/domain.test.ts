@@ -20,6 +20,7 @@ import {
   idem,
 } from "../server/inventory.js";
 import { processOutbox, tick } from "../server/jobs.js";
+import { outboxMessage } from "../server/telegram-outbox.js";
 import type { Calendar } from "../server/calendar.js";
 import { decrypt } from "../server/crypto.js";
 import type { Actor } from "../server/types.js";
@@ -1464,4 +1465,85 @@ test("partial shipment receipt only restocks the undelivered items", async () =>
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.equal((await pool.query("SELECT physical FROM items WHERE id=$1", [sold.itemId])).rows[0].physical, "SOLD");
   assert.equal((await pool.query("SELECT physical FROM items WHERE id=$1", [returning.itemId])).rows[0].physical, "AVAILABLE");
+});
+
+test("packing requires explicit cancellation, releases stock for inspection and notifies once", async () => {
+  const { o, itemIds } = await newOrder("PICKUP", 2);
+  const url = "/staff/orders/" + o.id + "/pack";
+  const body = { version: o.version, unavailable: true };
+  assert.equal((await api(buyer, "POST", url, body)).status, 403);
+  for (const invalid of [{ foundItemIds: [] }, { unavailable: false }, { unavailable: true, foundItemIds: itemIds }]) {
+    assert.notEqual((await api(staff, "POST", url, { version: o.version, ...invalid })).status, 200);
+  }
+  const key = randomUUID();
+  const cancelled = await api(staff, "POST", url, body, key);
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+  assert.equal(cancelled.body.status, "CANCELLED");
+  assert.equal(cancelled.body.totalMinor, 0);
+  assert.match(cancelled.body.unavailableMessage, /ни одной вещи/);
+  assert.deepEqual(await api(staff, "POST", url, body, key), cancelled);
+  assert.equal((await api(buyer, "GET", "/orders/" + o.id)).body.unavailableMessage, cancelled.body.unavailableMessage);
+  assert.equal((await pool.query("SELECT id FROM items WHERE id=ANY($1) AND physical='INSPECTION'", [itemIds])).rowCount, 2);
+  assert.equal((await pool.query("SELECT id FROM operation_issues WHERE order_id=$1 AND state='OPEN'", [o.id])).rowCount, 2);
+  assert.equal((await pool.query("SELECT item_id FROM inventory_claim WHERE item_id=ANY($1)", [itemIds])).rowCount, 0);
+  const sent = await pool.query(
+    `SELECT e.*,u.telegram_id,u.role AS recipient_role,u.allow_bot,u.bot_channel
+       FROM outbox_events e JOIN users u ON u.id=e.recipient_id
+       WHERE e.entity_id=$1 AND e.event_type='CANCELLED' AND e.recipient_id=$2`, [o.id, buyer.id],
+  );
+  assert.equal(sent.rowCount, 1);
+  assert.equal(sent.rows[0].payload.variant, "unavailable");
+  const rendered = await tx(c => outboxMessage(c, sent.rows[0]));
+  assert.ok(rendered.message?.text.includes(cancelled.body.unavailableMessage));
+  assert.equal((await tx(c => outboxMessage(c, { ...sent.rows[0], bot_channel: "blocked" }))).message, null);
+  await pool.query("UPDATE users SET allow_bot=false WHERE id=$1", [buyer.id]);
+  try {
+    assert.equal((await api(staff, "GET", "/orders/" + o.id)).body.buyer.canNotify, false);
+  } finally {
+    await pool.query("UPDATE users SET allow_bot=true WHERE id=$1", [buyer.id]);
+  }
+});
+
+test("packing checks assignment, stock and version before making a whole order ready", async () => {
+  const { o, itemIds } = await newOrder("PICKUP", 2);
+  const url = "/staff/orders/" + o.id;
+  const assigned = await api(staff, "POST", url + "/assign", { version: o.version });
+  const version = assigned.body.version;
+  for (const actor of [owner, staff]) {
+    const res = await api(actor, "POST", url + "/pack", {
+      version: actor === staff ? o.version : version, unavailable: true,
+    });
+    assert.equal(res.status, 409);
+  }
+  assert.equal((await api(staff, "POST", url + "/pack", { version, foundItemIds: [randomUUID()] })).status, 422);
+  const ready = await api(staff, "POST", url + "/pack", { version, foundItemIds: itemIds });
+  assert.equal(ready.body.status, "READY_FOR_PICKUP", JSON.stringify(ready.body));
+  assert.ok(ready.body.pickupDeadline);
+  assert.ok(ready.body.lines.every((l: any) => l.checked));
+  assert.equal(ready.body.pickupCode, undefined);
+  assert.ok((await api(buyer, "GET", "/orders/" + o.id)).body.pickupCode);
+});
+
+test("partially packed orders wait for buyer consent then become ready without a second staff action", async () => {
+  for (const method of ["PICKUP", "BELPOST", "EUROPOST"]) {
+    const { o, itemIds } = await newOrder(method, 2);
+    const url = "/orders/" + o.id;
+    const offer = await api(staff, "POST", "/staff" + url + "/pack", {
+      version: o.version, foundItemIds: [itemIds[0]],
+    });
+    assert.equal(offer.body.status, "AWAITING_CUSTOMER", JSON.stringify(offer.body));
+    assert.match(offer.body.proposal.message, /Нет в наличии/);
+    assert.match(offer.body.proposal.message, /45,00/);
+    assert.equal(offer.body.proposal.lineIds.length, 1);
+    assert.equal(offer.body.pickupCode, undefined);
+    assert.equal((await pool.query("SELECT id FROM outbox_events WHERE entity_id=$1 AND event_type IN ('READY','PREPARING')", [o.id])).rowCount, 0);
+    await pool.query("UPDATE orders SET cancel_by=now()-interval '1 second' WHERE id=$1", [o.id]);
+    const accept = method !== "EUROPOST";
+    const response = await api(buyer, "POST", url + "/proposal-response", { version: offer.body.version, accept });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.totalMinor, accept ? 4500 : 0);
+    assert.equal(response.body.status, !accept ? "CANCELLED" : method === "PICKUP" ? "READY_FOR_PICKUP" : "PREPARING");
+    assert.equal(Boolean(response.body.pickupCode), method === "PICKUP");
+    assert.equal((await pool.query("SELECT physical FROM items WHERE id=$1", [itemIds[1]])).rows[0].physical, "INSPECTION");
+  }
 });

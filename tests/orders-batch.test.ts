@@ -153,6 +153,7 @@ test("buyer/staff lists: baseline and batched responses equivalent for 1, 10, 50
       )).rows[0].n) : 0;
       const baseline = await measure(oldUrl);
       const batched = await measure(newUrl);
+      if (kind === "staff") baseline.data.counts = { checking: n, pickup: 0, shipping: 0 };
       assert.deepEqual(batched.data, baseline.data, "API contract/order order must match for " + kind + " n=" + n);
       assert.equal(batched.data.orders.length, n);
       if (kind === "staff") {

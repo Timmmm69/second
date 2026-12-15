@@ -24,6 +24,8 @@ import type { Category, Item, Settings, User, Role } from "./types";
 import Buyer from "./buyer";
 import luchokBrand from "./luchok-brand.webp";
 import "./style.css";
+import "./desk.css";
+import "./packing.css";
 const Staff = lazy(() => import("./staff"));
 const Owner = lazy(() => import("./owner"));
 
@@ -677,7 +679,7 @@ function App() {
               aria-label={`${settings?.name || "Лучок"} — главная`}
             >
               <img src={luchokBrand} alt="" width={516} height={80} />
-              {staff && <span className="mode-caption">Команда магазина</span>}
+              {staff && <span className="mode-caption">{user?.role === "OWNER" ? "Владелец" : "Сотрудник"}</span>}
             </button>
           </div>
           <button
@@ -747,9 +749,9 @@ function App() {
             ? [
                 ["/staff/queue", "orders", "Очередь"],
                 ["/staff/items", "bag", "Вещи"],
-                ["/staff/search", "search", "Найти"],
+                ["/staff/search", "search", "Поиск"],
                 ...(user?.role === "OWNER"
-                  ? [["/owner", "settings", "Управление"]]
+                  ? [["/owner", "chart", "Магазин"]]
                   : []),
               ]
             : [
@@ -761,12 +763,12 @@ function App() {
             <button
               key={to}
               className={
-                path === to || (to === "/owner" && path.startsWith("/owner/")) || (to === "/orders" && path.startsWith("/orders/"))
+                path === to || (to==="/staff/queue" && (path.startsWith("/staff/orders/") || path.startsWith("/staff/queue/"))) || (to === "/owner" && path.startsWith("/owner/")) || (to === "/orders" && path.startsWith("/orders/"))
                   ? "active"
                   : ""
               }
               onClick={() => go(to)}
-              aria-current={path === to || (to === "/owner" && path.startsWith("/owner/")) ? "page" : undefined}
+              aria-current={path === to || (to==="/staff/queue" && (path.startsWith("/staff/orders/") || path.startsWith("/staff/queue/"))) || (to === "/owner" && path.startsWith("/owner/")) ? "page" : undefined}
             >
               <span className="nav-icon">
                 <Icon name={icon} />

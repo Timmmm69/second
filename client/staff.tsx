@@ -1,3 +1,4 @@
+import { unavailableMessage } from "../shared/packing";
 import { inferKind, inferColor, kinds } from "../shared/search.js";
 import { catalogAudiences, parseSizeInput, productColor, productSize } from "../shared/catalog-attributes.js";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
@@ -78,58 +79,93 @@ function useQueueLoad<T>(path: string) {
   }, [path, revision]);
   return { data, error, loading, reload };
 }
+const lanes = [
+  ["checking", "Проверить"], ["pickup", "Выдать"], ["shipping", "Отправить"],
+  ["deadlines", "Сроки"], ["problems", "Проблемы"],
+] as const;
+function due(order: Order) {
+  switch (order.status) {
+    case "CHECKING": return order.verifyBy;
+    case "AWAITING_CUSTOMER": return order.proposal?.respondBy;
+    case "READY_FOR_PICKUP": return order.pickupDeadline;
+    case "PREPARING":
+    case "DISPATCH_READY": return order.dispatchDeadline;
+  }
+}
+function dueTime(order: Order) {
+  return Date.parse(due(order) || "") || Infinity;
+}
+const clock = new Intl.DateTimeFormat("ru", { timeZone: "Europe/Minsk", hour: "2-digit", minute: "2-digit" });
+const day = new Intl.DateTimeFormat("ru", { timeZone: "Europe/Minsk", day: "numeric", month: "short" });
+function DueTime({order}: {order: Order}) {
+  const time = dueTime(order);
+  if (!Number.isFinite(time)) return <span>{statusNames[order.status] || order.status}</span>;
+  const remaining = (time - Date.now()) / 60000;
+  const today = day.format(time) === day.format(Date.now());
+  return <span className={"due" + (remaining <= 30 ? " urgent" : "")}>
+    <Icon name="clock" size={15} />
+    {remaining <= 0 ? "Срок прошёл" : today ? "До " + clock.format(time) : day.format(time) + " · " + clock.format(time)}
+  </span>;
+}
+function TaskRow({order, open, deadlines}: {order: Order; open: () => void; deadlines: boolean}) {
+  const offer=order.status==="AWAITING_CUSTOMER" ? order.proposal : undefined;
+  const lines = order.lines.filter(l=>offer?offer.lineIds.includes(l.id):l.outcome==="RESERVED" || l.outcome==="RELEASE_PENDING");
+  const action:Record<string,string> = {CHECKING:"Проверить",READY_FOR_PICKUP:"Выдать",PREPARING:"Подготовить",DISPATCH_READY:"Отправить",AWAITING_CUSTOMER:"Ждём ответа"};
+  const waiting = order.status === "AWAITING_CUSTOMER";
+  return <button className="task" onClick={open}>
+    <span className="task-head"><b>№{order.number}</b><span>{methodNames[order.method]}</span><DueTime order={order}/></span>
+    <span className="task-body">
+      <span className="task-image"><Photo media={lines[0]?.media?.[0]} alt=""/></span>
+      <span className="task-lines">
+        {lines.slice(0,2).map(line=><span key={line.id}><b>{line.sku}</b> · {line.storageLocation || line.title}</span>)}
+        {lines.length>2 && <span>Ещё {itemCount(lines.length-2)}</span>}
+        {!lines.length && <span>{statusNames[order.status] || order.status}</span>}
+        <span className="task-meta">{deadlines || waiting ? (action[order.status] || statusNames[order.status]) + " · " : ""}{itemCount(lines.length)} · {money(offer?lines.reduce((sum,l)=>sum+l.priceMinor,0):order.totalMinor)}</span>
+      </span>
+      <Icon name="next" size={18}/>
+    </span>
+  </button>;
+}
 function Queue() {
   const { go, path } = useApp();
-  const [filter, setFilter] = useState(path === "/staff/issues" ? "problems" : "checking");
+  const filter = path === "/staff/issues" ? "problems" : path.split("/")[3] || "checking";
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
   const { data, error, loading, reload } = useQueueLoad<{
     orders: Order[];
     issues: Issue[];
+    counts?: Record<string, number>;
   }>(`/staff/queue?filter=${filter}`);
   const mutation = useMutation();
   useEffect(() => startVisibleQueuePolling(reload), [reload]);
+  const term = query.trim().toLowerCase().replace(/^№\s*/, "");
+  const orders = (data?.orders || []).filter(o=>!term || [o.number,...o.lines.flatMap(l=>[l.sku,l.title,l.storageLocation])].join(" ").toLowerCase().includes(term))
+    .sort((a,b)=>dueTime(a)-dueTime(b));
+  function lane([key,label]: typeof lanes[number]) {
+    const count = key==="problems" ? data?.issues.length : data?.counts?.[key];
+    return <button key={key} aria-pressed={filter===key} onClick={()=>{go(key==="checking"?"/staff/queue":"/staff/queue/"+key)}}>
+      {key==="deadlines" && <Icon name="clock" size={16}/>}
+      {key==="problems" && <Icon name="warning" size={16}/>}
+      {label}{count!==undefined && key!=="deadlines" && <b className={key==="problems" && count?"attention":""}>{count}</b>}
+    </button>
+  }
   return (
-    <div className="page narrow">
-      <div className="section-heading">
+    <div className="page narrow desk queue-desk">
+      <div className="desk-title">
         <h1>Очередь</h1>
-        <button
-          className="icon-button"
-          aria-label="Обновить очередь"
-          onClick={reload}
-        >
-          <Icon name="refresh" />
-        </button>
+        {filter!=="problems" && <button className="icon-button" aria-label="Поиск в очереди" aria-pressed={searching} onClick={()=>{setSearching(!searching);setQuery("")}}><Icon name="search" size={21}/></button>}
+        <button className="icon-button" aria-label="Обновить очередь" onClick={reload}><Icon name="refresh" size={20}/></button>
       </div>
-      <p className="muted">Проверьте вещи, подготовьте выдачу или передайте посылку.</p>
-      <div className="chips">
-        {[
-          ["checking", "Проверить"],
-          ["pickup", "Выдать"],
-          ["shipping", "Отправить"],
-          ["deadlines", "Сроки"],
-          ["problems", "Проблемы"],
-        ].map(([key, label]) => (
-          <button
-            key={key}
-            className={filter === key ? "selected" : ""}
-            onClick={() => setFilter(key)}
-          >
-            {label}
-          </button>
-        ))}
+      {searching && <input autoFocus className="task-search" type="search" placeholder="Номер, артикул, вещь или место" aria-label="Поиск по текущему списку" value={query} onChange={e=>setQuery(e.target.value)}/>}
+      <div className="shortcuts">
+        <button onClick={()=>go("/staff/counter")}><Icon name="bag" size={19}/>Продажа в зале</button>
+        <button onClick={()=>go("/staff/returns")}><Icon name="undo" size={19}/>Возвраты</button>
       </div>
-      <div className="quick-actions">
-        <Button secondary onClick={() => go("/staff/counter")}>
-          <Icon name="bag" size={18} />
-          Продажа в магазине
-        </Button>
-        <Button secondary onClick={() => go("/staff/returns")}>
-          Возвраты
-        </Button>
-      </div>
-      <div className="workspace-intro"><Icon name={filter === "shipping" ? "box" : filter === "pickup" ? "pin" : "check"} /><div><h2>{{checking:"Найти и проверить",pickup:"Примерка и выдача",shipping:"Подготовка отправлений",deadlines:"Обращения со сроками",problems:"Нужна помощь"}[filter]}</h2><p>{{checking:"Отметьте найденные вещи, сохраните проверку и подтвердите готовность.",pickup:"Начните выдачу по коду покупателя, затем отметьте принятые вещи.",shipping:"Согласуйте условия, оформите трек и отдельно подтвердите фактическую сдачу.",deadlines:"Сверьте ближайшие сроки проверки, самовывоза и отправки.",problems:"Откройте связанную вещь или обращение и зафиксируйте решение."}[filter]}</p></div></div>
+      <div className="lanes">{lanes.slice(0,3).map(lane)}</div>
+      <div className="extra-lanes">{lanes.slice(3).map(lane)}</div>
       <ErrorBox error={error} retry={reload} />
       {mutation.recovery}
-      {loading && !data ? (
+      {!data && error ? null : loading && !data ? (
         <Loading />
       ) : filter === "problems" ? (
         <div className="issue-list">
@@ -170,7 +206,7 @@ function Queue() {
                         .then(reload)
                     }
                   >
-                    Взять в работу
+                    Назначить себя ответственным
                   </Button>
                   {![
                     "INSPECTION",
@@ -198,19 +234,13 @@ function Queue() {
             ))
           )}
         </div>
-      ) : !data?.orders.length ? (
-        <Empty title="В этой очереди пока нет задач">
-          Новые обращения появятся автоматически.
+      ) : !orders.length ? (
+        <Empty title={term?"Совпадений нет":"В этой очереди пока нет задач"}>
+          {term ? <button className="clear-term" onClick={()=>setQuery("")}>Сбросить поиск</button> : "Новые обращения появятся автоматически."}
         </Empty>
       ) : (
-        <div className="order-list">
-          {data.orders.map((order) => (
-            <OrderCard
-              key={order.id}
-              order={order}
-              onOpen={() => go(`/staff/orders/${order.id}`)}
-            />
-          ))}
+        <div className="task-list">
+          {orders.map(order=><TaskRow key={order.id} order={order} deadlines={filter==="deadlines"} open={()=>go("/staff/orders/"+order.id)}/>)}
         </div>
       )}
     </div>
@@ -1324,6 +1354,7 @@ function ItemEditor({ id }: { id: string }) {
     </div>
   );
 }
+const packingDrafts = new Map<string, {version:number; items:string[]}>();
 function StaffOrder({ id }: { id: string }) {
   const { go, toast, demo, user } = useApp();
   const {
@@ -1334,6 +1365,7 @@ function StaffOrder({ id }: { id: string }) {
     reload,
   } = useLoad<Order>(`/orders/${id}`);
   const mutation = useMutation();
+  const [confirmEmpty, setConfirmEmpty] = useState(false);
   const [found, setFound] = useState<string[]>([]),
     [accepted, setAccepted] = useState<string[]>([]),
     [handover, setHandover] = useState<string | null>(null),
@@ -1341,11 +1373,7 @@ function StaffOrder({ id }: { id: string }) {
     [tracking, setTracking] = useState(""),
     [source, setSource] = useState(""),
     [note, setNote] = useState(""),
-    [propose, setPropose] = useState(false),
-    [proposed, setProposed] = useState<string[]>([]),
-    [proposalMissing, setProposalMissing] = useState(false),
-    [message, setMessage] = useState(""),
-    [respondBy, setRespondBy] = useState(""),
+
     [returnReason, setReturnReason] = useState(""),
     [returnLines, setReturnLines] = useState<string[]>([]),
     [showReturn, setShowReturn] = useState(false),
@@ -1365,13 +1393,11 @@ function StaffOrder({ id }: { id: string }) {
   };
   useEffect(() => {
     if (order) {
-      setFound(order.lines.filter((l) => l.checked).map((l) => l.itemId));
+      const key = user?.id + "/" + id;
+      const draft = packingDrafts.get(key);
+      setFound(draft?.version === order.version && order.status === "CHECKING"
+        ? draft.items : order.lines.filter(l=>l.checked && l.outcome==="RESERVED").map(l=>l.itemId));
       setAccepted(
-        order.lines
-          .filter((l) => ["RESERVED", "RELEASE_PENDING"].includes(l.outcome))
-          .map((l) => l.id),
-      );
-      setProposed(
         order.lines
           .filter((l) => ["RESERVED", "RELEASE_PENDING"].includes(l.outcome))
           .map((l) => l.id),
@@ -1383,10 +1409,13 @@ function StaffOrder({ id }: { id: string }) {
       if (extra.handoverId || extra.handover?.id)
         setHandover(extra.handoverId || extra.handover?.id || null);
     }
-  }, [order]);
+  }, [order,id,user?.id]);
   const action = async (path: string, body: Record<string, unknown>) => {
     const result = await mutation.run<Order>(path, body);
-    if (result?.id) setData(result);
+    if (result?.id) {
+      if (path.endsWith("/note") && order?.status==="CHECKING") packingDrafts.set(user?.id+"/"+id,{version:result.version,items:found});
+      setData(result);
+    }
     else if (result) reload();
     return result;
   };
@@ -1425,175 +1454,208 @@ function StaffOrder({ id }: { id: string }) {
   const cancelRequest = order.cancelRequested as unknown as
     | { type?: string; lineIds?: string[]; recipient?: Record<string, string> }
     | undefined;
+  const checking = order.status === "CHECKING";
+  const pickup = order.method === "PICKUP";
+  const lines = order.lines.filter(l => l.outcome === "RESERVED");
+  const packed = lines.filter(l => found.includes(l.itemId));
+  const skipped = lines.filter(l => !found.includes(l.itemId));
+  const total = packed.reduce((sum,line)=>sum+line.priceMinor,0);
+  const assignedElsewhere = Boolean(order.assignedTo && order.assignedTo !== user?.id);
+  const locked = mutation.busy || loading || assignedElsewhere || Boolean(error);
+  const endpoint = "/staff/orders/" + id;
+  const buyer = order.buyer;
+  const phone = order.recipient?.phone;
+  const username = buyer?.username && /^[a-zA-Z0-9_]{5,32}$/.test(buyer.username) ? buyer.username : "";
+  const contactName = order.recipient?.fullName || buyer?.displayName || "Покупатель";
+  const address = [order.recipient?.city,order.recipient?.office,order.recipient?.officeAddress,order.recipient?.postalCode].filter(Boolean).join(", ");
+  const contactManually = !demo && buyer?.canNotify === false &&
+    (checking || order.unavailableMessage || ["AWAITING_CUSTOMER", "READY_FOR_PICKUP", "PREPARING"].includes(order.status));
+  const packingKey = user?.id + "/" + id;
+  const toggleLine = async (itemId: string) => {
+    if (locked) return;
+    const current = order.assignedTo ? order : await action(endpoint+"/assign",{version:order.version});
+    if (!current || current.status !== "CHECKING" || current.assignedTo !== user?.id) return;
+    const next = found.includes(itemId) ? found.filter(item => item !== itemId) : [...found,itemId];
+    packingDrafts.set(packingKey, {version:current.version, items:next});
+    setFound(next);
+  };
+  const emptyMessage = unavailableMessage(order.number);
+  const canReportEmpty = checking && !packed.length && lines.length > 0 &&
+    !order.cancelRequested && !assignedElsewhere;
+  const reportEmpty = async () => {
+    if (!canReportEmpty || locked || !confirmEmpty) return;
+    const result = await action(endpoint+"/pack", { version: order.version, unavailable: true });
+    if (result?.status === "CANCELLED") {
+      packingDrafts.delete(packingKey);
+      setConfirmEmpty(false);
+      window.scrollTo({top:0,behavior:"instant"});
+    }
+  };
+  const finishPacking = async () => {
+    if (locked || !checking || !packed.length || order.cancelRequested) return;
+    const result = await action(endpoint+"/pack", {
+      version: order.version,
+      foundItemIds: packed.map(line => line.itemId),
+    });
+    if (result) {
+      packingDrafts.delete(packingKey);
+      window.scrollTo({top:0,behavior:"instant"});
+    }
+  };
   return (
-    <div className="page narrow staff-order">
-      <div className="section-heading">
-        <h1>№{order.number}</h1>
-        <button
-          className="icon-button"
-          aria-label="Обновить обращение"
-          onClick={reload}
-        >
-          <Icon name="refresh" />
-        </button>
-      </div>
-      <p className="muted">
-        {methodNames[order.method]} · {date(order.createdAt)}
-      </p>
-      <div className="workspace-intro"><Icon name={order.method === "PICKUP" ? "pin" : "box"} /><div><h2>{statusNames[order.status] || order.status}</h2><p>{{CHECKING:"Найдите каждую вещь и сохраните результат проверки перед готовностью.",READY_FOR_PICKUP:"Сверьте код покупателя и начните примерку.",PREPARING:"Согласуйте расчёты и пункт выдачи. Только затем оформляйте посылку.",DISPATCH_READY:"Трек оформлен. Подтвердите сдачу, когда перевозчик фактически примет посылку.",HANDOVER:"Отметьте выбранные покупателем вещи и завершите выдачу.",AWAITING_CUSTOMER:"Дождитесь ответа покупателя на предложенное изменение.",IN_FULFILLMENT:"Обновляйте движение только по подтверждению перевозчика."}[order.status] || "Сверьте историю и фактическое состояние вещей перед следующей операцией."}</p></div></div>
-      <div className="status-strip">
-        <strong>{statusNames[order.status] || order.status}</strong>
-        <span>Версия {order.version}</span>
-      </div>
-      {order.verifyBy && order.status === "CHECKING" && (
-        <div className="notice">
-          <Icon name="clock" />
-          <span>Проверить до {date(order.verifyBy)}</span>
-        </div>
-      )}
-      {order.pickupDeadline && order.status === "READY_FOR_PICKUP" && (
-        <div className="notice">
-          <Icon name="clock" />
-          <span>Храним до {date(order.pickupDeadline)}</span>
-        </div>
-      )}
-      {order.dispatchDeadline && order.status === "PREPARING" && (
-        <div className="notice">Сдать до {date(order.dispatchDeadline)}</div>
-      )}
-      <ErrorBox error={error} retry={reload} />
-      {mutation.recovery}
-      <Button
-        secondary
-        disabled={mutation.busy}
-        onClick={() =>
-          action(`/staff/orders/${id}/assign`, { version: order.version })
-        }
-      >
-        Взять обращение в работу
-      </Button>
-      <section className="detail-section">
-        <h2>Состав · {itemCount(order.lines.length)}</h2>
-        <div className="item-list">
-          {order.lines.map((line) => (
-            <div className="item-row" key={line.id}>
-              <button
-                className="row-photo"
-                onClick={() => go(`/staff/items/${line.itemId}`)}
-              >
-                <Photo media={line.media?.[0]} alt={line.title} />
-              </button>
-              <div className="row-content">
-                <strong>{line.title}</strong>
-                <p className="muted">
-                  {[line.sku, productSize(line.attributes)].filter(Boolean).join(" · ")}
-                </p>
-                <p className="small-text">
-                  {line.storageLocation || "Место хранения — в карточке вещи"}
-                </p>
-                {line.hasDefect && <details className="defect-notice"><summary>Раскрытый дефект</summary><p>{line.defectDescription}</p></details>}
-                <strong>{money(line.priceMinor)}</strong>
-                <p className="small-text">
-                  {statusNames[line.outcome] || line.outcome}
-                </p>
-                {order.status === "CHECKING" &&
-                  ["RESERVED", "RELEASE_PENDING"].includes(line.outcome) && (
-                    <label className="check-row">
-                      <input
-                        type="checkbox"
-                        checked={found.includes(line.itemId)}
-                        onChange={(e) =>
-                          setFound((v) =>
-                            e.target.checked
-                              ? [...v, line.itemId]
-                              : v.filter((i) => i !== line.itemId),
-                          )
-                        }
-                      />
-                      <span>Найдена и убрана в пакет</span>
-                    </label>
-                  )}
-              </div>
-            </div>
-          ))}
-        </div>
-        <Summary label="Стоимость вещей">{money(order.totalMinor)}</Summary>
-        {order.status === "CHECKING" && (
-          <div className="button-stack section-space">
-            <Button
-              disabled={mutation.busy}
-              onClick={() =>
-                action(`/staff/orders/${id}/verify`, {
-                  version: order.version,
-                  foundItemIds: found,
-                })
-              }
-            >
-              Сохранить построчную проверку
-            </Button>
-            <Button
-              disabled={
-                mutation.busy ||
-                !reserved.length ||
-                !reserved.every((l) => l.checked)
-              }
-              onClick={() =>
-                action(`/staff/orders/${id}/ready`, { version: order.version })
-              }
-            >
-              {order.method === "PICKUP"
-                ? "Можно забирать"
-                : "Проверено — готовим к отправке"}
-            </Button>
-            <p className="small-text">
-              Готовность доступна после сохранённой проверки каждой вещи.
-            </p>
-            <Button secondary onClick={() => { setProposalMissing(false); setPropose(true); }}>
-              Не все вещи найдены
-            </Button>
+    <div className="page narrow staff-order desk order-work">
+      <div className="ticket-head">
+        <div>
+          <h1>{checking ? "Сборка" : "Заказ"} №{order.number}</h1>
+          <div className="ticket-meta">
+            {methodNames[order.method]}
+            {checking && order.verifyBy ? <span className="ticket-deadline">
+              <Icon name="clock" size={15}/>Собрать до {day.format(dueTime(order))}, {clock.format(dueTime(order))}
+            </span> : <span>{date(order.createdAt)}</span>}
           </div>
+        </div>
+        <button className="icon-button" aria-label="Обновить заказ" disabled={mutation.busy} onClick={reload}><Icon name="refresh" size={20}/></button>
+      </div>
+      <ErrorBox error={error} retry={reload}/>
+      {mutation.recovery}
+      {contactManually && <p className="notice" role="status">
+        Бот не может написать покупателю. {phone
+          ? <a href={"tel:" + phone}>Позвоните по номеру {phone}</a>
+          : "Свяжитесь с ним через аккаунт магазина."}
+      </p>}
+      {checking ? <>
+        {assignedElsewhere ? <div className="notice">Этот заказ уже собирает другой сотрудник.
+          {user?.role==="OWNER" && <Button secondary disabled={mutation.busy} onClick={()=>action(endpoint+"/assign",{version:order.version})}>Переназначить на себя</Button>}
+        </div> : <div className="packing-guide">
+          <Icon name="bag" size={21}/>
+          <div><strong>Отметьте найденные вещи</strong>
+            <p>Сверьте артикул и размер. Поставьте галочки только у вещей, которые отложили для покупателя.</p>
+          </div>
+        </div>}
+        <section className="picking">
+          <div className="picking-summary" aria-live="polite">
+            <h2>Выбрано {packed.length} из {lines.length}</h2>
+            <span>{packed.length ? money(total) : ""}</span>
+          </div>
+          <div className="packing-list">
+            {lines.map(line=>{
+              const marked=found.includes(line.itemId);
+              return <div className={"pick-row"+(marked?" marked":"")} key={line.id}>
+                <button className="pick-photo" aria-label={"Открыть карточку: "+line.title} onClick={()=>go("/staff/items/"+line.itemId)}>
+                  <Photo media={line.media?.[0]} alt=""/>
+                </button>
+                <label>
+                  <span className="pick-info">
+                    <strong>{line.title}</strong>
+                    <span>{line.sku}{productSize(line.attributes) && " · "+productSize(line.attributes)} · {money(line.priceMinor)}</span>
+                    <span className="pick-place"><Icon name="pin" size={15}/>{line.storageLocation || "Место в карточке вещи"}</span>
+                  </span>
+                  <input type="checkbox" aria-label={line.title} checked={marked} disabled={locked}
+                    onChange={()=>void toggleLine(line.itemId)}/>
+                </label>
+                {line.hasDefect && <div className="pick-defect">Дефект · {line.defectDescription}</div>}
+              </div>
+            })}
+          </div>
+          {order.cancelRequested ? <p className="notice">Сначала проверьте запрос покупателя ниже.</p> :
+           !assignedElsewhere && (packed.length ? <>
+             <div className="send-summary" aria-live="polite">
+               {skipped.length>0 ? <>Нет в наличии · {skipped.map(l=>l.title).join(", ")}</>
+                : pickup ? "Заказ собран полностью. Поставьте пакет в зону выдачи." : "Все вещи собраны. Можно оформлять отправку."}
+             </div>
+             <Button className="ready-order" disabled={locked} onClick={finishPacking}>
+               <Icon name="bell" size={19}/>{mutation.busy?"Сохраняем…":"Сообщить о готовности"}
+             </Button>
+           </> : canReportEmpty ? (
+             <Button secondary className="empty-order" disabled={locked} onClick={()=>setConfirmEmpty(true)}>
+               <Icon name="message" size={19}/>Ничего не нашли?
+             </Button>
+           ) : <p className="send-summary">{lines.length?"Можно отметить даже одну вещь.":"Нет вещей для сборки. Обновите заказ."}</p>)}
+        </section>
+        {canReportEmpty && confirmEmpty && (
+          <Sheet title={"Отменить заказ №"+order.number+"?"} onClose={()=>{if(!mutation.busy)setConfirmEmpty(false)}}>
+            <div className="empty-confirm">
+              <p>{contactManually
+                ? "Бот не может написать покупателю. Сообщение появится в заказе. После отмены позвоните покупателю."
+                : "Если вы проверили все вещи и ничего не нашли, сообщите об этом покупателю. Заказ закроется, а остатки нужно будет сверить."}</p>
+              <h3>Сообщение покупателю</h3>
+              <p className="empty-message">{emptyMessage}</p>
+              {mutation.recovery}
+              <Button className="empty-send" disabled={locked} onClick={reportEmpty}>
+                {mutation.busy?"Отправляем…":"Отменить заказ и сообщить"}
+              </Button>
+              <Button secondary disabled={mutation.busy} onClick={()=>setConfirmEmpty(false)}>Вернуться к сборке</Button>
+            </div>
+          </Sheet>
         )}
-      </section>
-      <section className="detail-section">
-        <h2>Покупатель</h2>
-        <p className="small-text">Обращение №{order.number} · {statusNames[order.status] || order.status}</p>
-        {order.buyer ? <div className="buyer-identity">
-          <h3>{order.buyer.displayName || "Имя в Telegram не указано"}</h3>
-          <p className="small-text">Актуальный аккаунт Telegram</p>
-          <p>Telegram ID: <strong>{order.buyer.telegramId}</strong></p>
-          <Copy value={order.buyer.telegramId} label="Скопировать Telegram ID" />
-          {order.buyer.username && /^[a-zA-Z0-9_]{5,32}$/.test(order.buyer.username) && !demo ? <><p>@{order.buyer.username}</p><Button secondary onClick={()=>openTelegram(order.buyer!.username!)}>Открыть Telegram</Button></> : <p className="small-text">{demo ? "Тестовый аккаунт без username." : "Username не указан. По одному числовому ID нельзя гарантированно открыть личный чат. Используйте телефон ниже или существующую переписку."}</p>}
-          {order.buyer.atCheckout && (order.buyer.atCheckout.displayName !== order.buyer.displayName || order.buyer.atCheckout.username !== order.buyer.username) && <details className="document"><summary>Аккаунт при оформлении</summary><p>{order.buyer.atCheckout.displayName}</p>{order.buyer.atCheckout.username && <p>@{order.buyer.atCheckout.username}</p>}<p>ID {order.buyer.atCheckout.telegramId}</p></details>}
-        </div> : <p className="small-text">Сведения аккаунта недоступны.</p>}
-        <h3>{order.method === "PICKUP" ? "Телефон для связи" : "Получатель и пункт выдачи"}</h3>
-        <p>{order.recipient?.fullName}</p>
-        {order.recipient?.phone && (
-          <><p>{order.recipient.phone}</p><Copy value={order.recipient.phone} label="Скопировать телефон" />{!demo && <a className="text-link" href={`tel:${order.recipient.phone}`}>Позвонить</a>}</>
-        )}
-        {order.method !== "PICKUP" && (
-          <>
-            <p>
-              {[order.recipient?.city, order.recipient?.office, order.recipient?.officeAddress].filter(Boolean).join(", ")}
-            </p>
-            {order.recipient?.postalCode && <p>Индекс {order.recipient.postalCode}</p>}
-            <Copy
-              value={[
-                order.recipient?.fullName,
-                order.recipient?.phone,
-                order.recipient?.city,
-                order.recipient?.office,
-                order.recipient?.officeAddress,
-                order.recipient?.postalCode,
-              ]
-                .filter(Boolean)
-                .join("\n")}
-              label="Скопировать данные в кабинет почты"
-            />
-          </>
-        )}
-        <p className="muted">
-          Переписка — в аккаунте магазина. При отсутствии username связывайтесь
-          по указанному телефону.
-        </p>
+      </> : order.status==="CANCELLED" && order.unavailableMessage ? (
+        <section className="pending-offer">
+          <div className="packing-guide" role="status">
+            <Icon name="check" size={21}/>
+            <div><strong>Заказ отменён</strong>
+              <p>{demo ? "Уведомление создано в демо." : "Сообщение доступно в заказе покупателя."} Проверьте остатки перед возвратом вещей в продажу.</p>
+            </div>
+          </div>
+          <h2>Сообщение покупателю</h2>
+          <p className="sent-copy">{order.unavailableMessage}</p>
+          <button className="return-queue" onClick={()=>go("/staff/queue")}>Вернуться в очередь<Icon name="next" size={17}/></button>
+        </section>
+      ) : <>
+        {order.status==="AWAITING_CUSTOMER" && order.proposal ? <section className="pending-offer">
+          <div className="packing-guide"><Icon name="check" size={21}/><div>
+            <strong>{demo?"Уведомление создано в демо":"Покупателю предложен новый состав"}</strong>
+            <p>Ждём согласия покупателя до {date(order.proposal.respondBy)}. До ответа храните пакет №{order.number} отдельно.</p>
+          </div></div>
+          <h2>Сообщение покупателю</h2>
+          <p className="sent-copy">{order.proposal.message}</p>
+          <button className="return-queue" onClick={()=>go("/staff/queue")}>Вернуться в очередь<Icon name="next" size={17}/></button>
+        </section> : <>
+        {order.status!=="READY_FOR_PICKUP" && <div className="order-state"><h2>{order.status==="AWAITING_CUSTOMER"?"Ждём ответа покупателя":statusNames[order.status] || order.status}</h2>
+          {due(order) && <DueTime order={order}/>}</div>}
+        {order.status==="READY_FOR_PICKUP" ? <div className="packing-guide">
+          <Icon name="check"/><div><strong>Заказ собран</strong>
+            <p>Храните пакет №{order.number} до {date(order.pickupDeadline)}. {demo ? "Уведомление создано только в демо." : "Срок доступен покупателю."}</p>
+            <button onClick={()=>go("/staff/queue")}>Вернуться в очередь</button>
+          </div></div> : <p className="small-text">{{
+          PREPARING:"Согласуйте расчёты и пункт выдачи. Затем оформите посылку.",
+          DISPATCH_READY:"Подтвердите сдачу, когда перевозчик фактически примет посылку.",
+          HANDOVER:"Отметьте выбранные покупателем вещи и завершите выдачу.",
+          AWAITING_CUSTOMER:"Дождитесь ответа покупателя на предложенное изменение.",
+          IN_FULFILLMENT:"Обновляйте движение только по подтверждению перевозчика."
+        }[order.status] || "Сверьте историю и фактическое состояние вещей."}</p>}
+        {!terminal && !order.assignedTo && <Button secondary disabled={mutation.busy} onClick={()=>action(endpoint+"/assign",{version:order.version})}>Назначить себя ответственным</Button>}
+        <details className="service-fold"><summary><Icon name="bag" size={19}/>Состав · {itemCount(terminal ? order.lines.length : reserved.length)}<span>{money(order.totalMinor)}</span><Icon name="down" size={17}/></summary>
+          {order.lines.map(line=><button className="placed-line" key={line.id} onClick={()=>go("/staff/items/"+line.itemId)}>
+            <Photo media={line.media?.[0]} alt=""/>
+            <span><strong>{line.title}</strong><br/>{[line.sku,productSize(line.attributes),line.storageLocation].filter(Boolean).join(" · ")}<br/>
+            {money(line.priceMinor)} · {statusNames[line.outcome]||line.outcome}
+            {line.hasDefect && <span className="pick-defect">Дефект · {line.defectDescription}</span>}</span>
+          </button>)}
+        </details>
+        </>}
+      </>}
+      <section className="client-box">
+        <div className="contact-primary">
+          <Icon name="person" size={20}/>
+          <div><h2>{pickup?"Покупатель":"Получатель"}</h2><strong>{contactName}</strong></div>
+          {phone && <div className="phone-inline">
+            {demo?<span>{phone}</span>:<a href={"tel:"+phone}>{phone}</a>}
+            <Copy compact value={phone} label="Скопировать телефон"/>
+          </div>}
+        </div>
+        {!pickup && <div className="postal-info"><span>{order.method==="EUROPOST"?"Европочта":"Белпочта"} · {address}</span>
+          <Copy compact value={[contactName,phone,address].filter(Boolean).join("\n")} label="Скопировать данные для почты"/></div>}
+        {order.recipient?.comment && <p className="delivery-comment">{order.recipient.comment}</p>}
+        {username && !demo && <Button secondary onClick={()=>openTelegram(username)}>Написать @{username}</Button>}
+        {buyer && <details className="service-fold">
+          <summary><Icon name="message" size={18}/>Telegram<span>{username?"@"+username:buyer.displayName || "Данные аккаунта"}</span><Icon name="down" size={17}/></summary>
+          <div className="telegram-info">
+            <div>Telegram ID · {buyer.telegramId}<Copy compact value={buyer.telegramId} label="Скопировать Telegram ID"/></div>
+            {!username && <p>У аккаунта нет имени пользователя. {phone?"Свяжитесь по телефону.":"Проверьте переписку магазина."}</p>}
+            {buyer.atCheckout && (buyer.atCheckout.displayName!==buyer.displayName || buyer.atCheckout.username!==buyer.username) &&
+              <p>При оформлении · {buyer.atCheckout.displayName} {buyer.atCheckout.username && "@"+buyer.atCheckout.username} · ID {buyer.atCheckout.telegramId}</p>}
+          </div>
+        </details>}
       </section>
       {cancelRequest && (
         <section className="notice">
@@ -1643,11 +1705,8 @@ function StaffOrder({ id }: { id: string }) {
       )}
       {order.status === "READY_FOR_PICKUP" && (
         <section className="detail-section">
-          <h2>Начать выдачу</h2>
-          <p>
-            Попросите покупателя открыть код в Mini App. Проверяйте его до
-            фактической передачи вещей.
-          </p>
+          <h2>Когда покупатель придёт</h2>
+          <p className="small-text">Попросите показать код из приложения. Проверьте его перед примеркой.{demo && " В демо откройте заказ в режиме покупателя, чтобы посмотреть код."}</p>
           <Field
             label="Код выдачи"
             inputMode="numeric"
@@ -1910,14 +1969,12 @@ function StaffOrder({ id }: { id: string }) {
           )}
         </section>
       )}
-      <section className="detail-section">
-        <h2>Служебная заметка</h2>
-        <p className="small-text">
-          Без секретов и лишних персональных данных. Переписка остаётся в
-          аккаунте магазина.
-        </p>
+      <details className="service-fold notes-fold">
+        <summary><Icon name="orders" size={18}/>Заметки для смены<span>{note?"Черновик":order.notes?.length||"Добавить"}</span><Icon name="down" size={17}/></summary>
+        <div className="note-body">
+        <p className="small-text">Только для сотрудников. Не записывайте контактные данные.</p>
         <Textarea
-          label="Результат связи / следующий шаг"
+          label="Что важно знать следующей смене?" rows={2}
           value={note}
           onChange={setNote}
         />
@@ -1929,7 +1986,7 @@ function StaffOrder({ id }: { id: string }) {
               version: order.version,
               note,
             });
-            if (result) setNote("");
+            if (result) { setNote(""); toast("Заметка сохранена"); }
           }}
         >
           Сохранить заметку
@@ -1939,9 +1996,10 @@ function StaffOrder({ id }: { id: string }) {
             {date(n.createdAt)} · {n.note}
           </p>
         ))}
-      </section>
-      <section className="detail-section">
-        <h2>Отказ и возврат</h2>
+        </div>
+      </details>
+      <details className="service-fold return-fold">
+        <summary><Icon name="undo" size={18}/>Отказ и возврат<Icon name="down" size={17}/></summary>
         <div className="button-stack">
           {!terminal && order.status !== "HANDOVER" && (
             <Button
@@ -1971,7 +2029,7 @@ function StaffOrder({ id }: { id: string }) {
             Открыть очередь возвратов
           </Button>
         </div>
-      </section>
+      </details>
       {shipmentSheet && order.shipment && (
         <Sheet title={shipmentSheet === "receive" ? "Получение возврата" : shipmentSheet === "undo" ? "Исправить отправку" : "Отменить заказ"}
           onClose={() => { if (!mutation.busy) setShipmentSheet(null); }}>
@@ -2035,68 +2093,7 @@ function StaffOrder({ id }: { id: string }) {
           </div>
         </Sheet>
       )}
-      {propose && (
-        <Sheet
-          title="Предложить новый состав"
-          onClose={() => setPropose(false)}
-        >
-          <p>
-            Выберите строки, которые магазин может подтвердить. Покупатель
-            должен явно принять новый состав.
-          </p>
-          {reserved.map((line) => (
-            <label key={line.id} className="check-row">
-              <input
-                type="checkbox"
-                checked={proposed.includes(line.id)}
-                onChange={(e) =>
-                  setProposed((v) =>
-                    e.target.checked
-                      ? [...v, line.id]
-                      : v.filter((i) => i !== line.id),
-                  )
-                }
-              />
-              <span>{line.title}</span>
-            </label>
-          ))}
-          {proposed.length < reserved.length && (
-            <label className="check-row">
-              <input type="checkbox" checked={proposalMissing} onChange={e => setProposalMissing(e.target.checked)} />
-              <span>Часть вещей не найдена</span>
-            </label>
-          )}
-          <Textarea
-            label="Что изменилось и почему"
-            value={message}
-            onChange={setMessage}
-          />
-          <Field
-            label="Ответить до, время Минска"
-            type="datetime-local"
-            value={respondBy}
-            onChange={(e) => setRespondBy(e.target.value)}
-          />
-          {mutation.recovery}
-          <Button
-            disabled={
-              !proposed.length || !message || !respondBy || mutation.busy
-            }
-            onClick={async () => {
-              const result = await action(`/staff/orders/${id}/propose`, {
-                version: order.version,
-                lineIds: proposed,
-                ...(proposalMissing && proposed.length < reserved.length ? { reason: "missing" } : {}),
-                message,
-                respondBy: new Date(`${respondBy}:00+03:00`).toISOString(),
-              });
-              if (result) setPropose(false);
-            }}
-          >
-            Передать предложение покупателю
-          </Button>
-        </Sheet>
-      )}
+
       {showReturn && (
         <Sheet title="Возврат товара" onClose={() => setShowReturn(false)}>
           <p>

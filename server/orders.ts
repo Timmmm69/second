@@ -1,3 +1,4 @@
+import { unavailableMessage } from "../shared/packing.js";
 import { invalidateCheckout, recipientProfile, saveRecipientProfile } from "./checkout-data.js";
 import { orderingIssue, publicSettings } from "./public-settings.js";
 import { orderRecipient, recipientErrors } from "../shared/checkout.js";
@@ -133,6 +134,7 @@ async function releaseLines(
   reason: string,
   outcome = "CANCELLED",
   createInspectionIssues = true,
+  missing = false,
 ) {
   const itemIds = lines.map((l) => l.item_id);
   if (!itemIds.length) return;
@@ -145,7 +147,7 @@ async function releaseLines(
       c,
       l.item_id,
       "INSPECTION",
-      "Осмотрите вещь и верните её в торговый зал",
+      missing ? "Вещь не найдена при сборке. Сверьте остатки перед возвратом в продажу" : "Осмотрите вещь и верните её в торговый зал",
       o.id,
       l.item_id,
     );
@@ -175,6 +177,7 @@ function presentOrder(
       telegramId: String(buyerRow.telegram_id),
       displayName: buyerRow.display_name,
       username: buyerRow.username || undefined,
+      canNotify: buyerRow.allow_bot && buyerRow.bot_channel !== "blocked",
       atCheckout: o.buyer_snapshot_enc ? decrypt(o.buyer_snapshot_enc) : undefined,
     } } : {}),
     id: o.id,
@@ -197,6 +200,7 @@ function presentOrder(
         ? decrypt<string>(o.pickup_code_enc)
         : undefined,
     assignedTo: o.assigned_to,
+    ...(o.unavailable ? { unavailableMessage: unavailableMessage(o.number) } : {}),
     proposal: o.proposal,
     cancelRequested: o.cancel_requested?.recipientEnc
       ? {
@@ -236,10 +240,16 @@ function presentOrder(
       : undefined,
   };
 }
+const orderWithReservation = `SELECT o.*,r.status AS reservation_status,
+  CASE WHEN o.status='CANCELLED' THEN EXISTS (
+    SELECT 1 FROM outbox_events e WHERE e.entity_id=o.id AND e.event_type='CANCELLED'
+      AND e.payload->>'variant'='unavailable'
+  ) END AS unavailable
+  FROM orders o JOIN reservations r ON r.order_id=o.id`;
 export async function readOrder(c: PoolClient, id: string, actor: Actor) {
   const o = (
     await c.query(
-      "SELECT o.*,r.status AS reservation_status FROM orders o JOIN reservations r ON r.order_id=o.id WHERE o.id=$1",
+      orderWithReservation + " WHERE o.id=$1",
       [id],
     )
   ).rows[0];
@@ -291,7 +301,7 @@ export async function readOrder(c: PoolClient, id: string, actor: Actor) {
           createdAt: r.created_at,
         }));
   const buyerRow = actor.role !== "BUYER"
-    ? (await c.query("SELECT telegram_id,display_name,username FROM users WHERE id=$1", [o.user_id])).rows[0]
+    ? (await c.query("SELECT telegram_id,display_name,username,allow_bot,bot_channel FROM users WHERE id=$1", [o.user_id])).rows[0]
     : null;
   return presentOrder(o, actor, lines, sh, handover, returnCases, notes, buyerRow);
 }
@@ -310,7 +320,7 @@ export async function readOrders(c: PoolClient, ids: string[], actor: Actor) {
   if (!ids.length) return [];
   const orders = (
     await c.query(
-      "SELECT o.*,r.status AS reservation_status FROM orders o JOIN reservations r ON r.order_id=o.id WHERE o.id=ANY($1::uuid[])",
+      orderWithReservation + " WHERE o.id=ANY($1::uuid[])",
       [ids],
     )
   ).rows as OrderRow[];
@@ -375,7 +385,7 @@ export async function readOrders(c: PoolClient, ids: string[], actor: Actor) {
   const buyers = actor.role === "BUYER" ? new Map<string, any>() : new Map(
     (
       await c.query(
-        "SELECT id,telegram_id,display_name,username FROM users WHERE id=ANY($1::uuid[])",
+        "SELECT id,telegram_id,display_name,username,allow_bot,bot_channel FROM users WHERE id=ANY($1::uuid[])",
         [[...new Set(orders.map((o) => o.user_id))]],
       )
     ).rows.map((row) => [row.id, row]),
@@ -726,9 +736,9 @@ export async function reflowCalendar(
     );
   }
 }
-export async function markReady(c: PoolClient, o: OrderRow, actorId: string) {
+export async function markReady(c: PoolClient, o: OrderRow, actorId: string, acceptedPacking = false) {
   assert(
-    o.status === "CHECKING",
+    o.status === "CHECKING" || (acceptedPacking && o.status === "AWAITING_CUSTOMER" && o.proposal?.packed),
     409,
     "STAGE",
     "Сначала завершите проверку обращения",
@@ -786,15 +796,71 @@ export async function markReady(c: PoolClient, o: OrderRow, actorId: string) {
   await setReservation(c, o, "ACTIVE");
   await audit(c, actorId, "orders.ready", "order", o.id);
 }
+async function proposeChange(
+  c: PoolClient,
+  o: OrderRow,
+  actorId: string,
+  lines: any[],
+  body: { lineIds: string[]; message: string; respondBy: string; reason?: string },
+  packed = false,
+) {
+  const missing = lines.filter((l) => !body.lineIds.includes(l.id));
+  await lockItems(
+    c,
+    lines.map((l) => l.item_id),
+  );
+  await setPhysical(
+    c,
+    missing.map((l) => l.item_id),
+    "INSPECTION",
+    actorId,
+    "Недостача или изменение состава",
+  );
+  for (const l of missing)
+    await issue(
+      c,
+      l.item_id,
+      packed ? "INSPECTION" : "QUALITY_CHECK",
+      packed ? "Вещь не найдена при сборке. Сверьте остатки" : "Недостача/несоответствие при сборке. Нужен осмотр",
+      o.id,
+      l.item_id,
+    );
+  await c.query("UPDATE orders SET proposal=$2 WHERE id=$1", [
+    o.id,
+    JSON.stringify({
+      lineIds: body.lineIds,
+      message: body.message,
+      respondBy: body.respondBy,
+      previousStatus: o.status,
+      ...(packed ? { packed: true } : {}),
+    }),
+  ]);
+  await bump(c, o, "AWAITING_CUSTOMER");
+  await setReservation(c, o, "CHANGE_PENDING");
+  await event(
+    c,
+    o,
+    "CHANGE_PROPOSED",
+    "Магазин предложил изменение состава или условий. Откройте обращение",
+    { deadline: body.respondBy, variant: body.reason === "missing" && missing.length > 0 ? "missing" : "other" },
+  );
+  await audit(c, actorId, "orders.propose", "order", o.id, {
+    lineIds: body.lineIds,
+    respondBy: body.respondBy,
+  });
+}
+
 async function cancelDirect(
   c: PoolClient,
   o: OrderRow,
   lines: any[],
   actorId: string,
   createInspectionIssues = true,
-  actorKind: "buyer" | "staff" = "staff",
+  actorKind: "buyer" | "staff" | "unavailable" = "staff",
 ) {
-  await releaseLines(c, o, lines, "Отмена обращения", "CANCELLED", createInspectionIssues);
+  const missing = actorKind === "unavailable";
+  await releaseLines(c, o, lines, missing ? "Ничего не найдено при сборке" : "Отмена обращения",
+    "CANCELLED", createInspectionIssues, missing);
   const rest = (await orderLines(c, o.id)).filter(
     (l) => l.outcome === "RESERVED",
   );
@@ -817,8 +883,8 @@ async function cancelDirect(
     c,
     o,
     "CANCELLED",
-    rest.length ? "Состав обращения изменён" : "Обращение отменено",
-    rest.length ? { variant: `${actorKind}_partial` } : { variant: "full", businessKey: `cancelled:${o.id}` },
+    missing ? unavailableMessage(o.number) : rest.length ? "Состав обращения изменён" : "Обращение отменено",
+    rest.length ? { variant: `${actorKind}_partial` } : { variant: missing ? "unavailable" : "full", businessKey: `cancelled:${o.id}` },
   );
 }
 async function shipmentOrder(c: PoolClient, id: string, actor: Actor) {
@@ -989,6 +1055,9 @@ export async function registerOrders(app: FastifyInstance) {
       const all = (await orderLines(c, o.id)).filter(
         (l) => l.outcome === "RESERVED",
       );
+      if (o.status === "AWAITING_CUSTOMER" && o.proposal?.packed && body.lineIds)
+        assert(all.every(l => body.lineIds!.includes(l.id)), 409, "PROPOSAL_PENDING",
+          "Сначала примите новый состав или отмените весь заказ");
       const selected = body.lineIds
         ? all.filter((l) => body.lineIds!.includes(l.id))
         : all;
@@ -1157,15 +1226,14 @@ export async function registerOrders(app: FastifyInstance) {
             }),
           ],
         );
-        await bump(c, o, "CHECKING");
-        await setReservation(c, o, "VERIFYING");
         await audit(c, actor(r).id, "orders.proposal.accept", "order", o.id);
-        await event(
-          c,
-          o,
-          "CHANGE_ACCEPTED",
-          "Изменение принято. Магазин завершает проверку",
-        );
+        if (o.proposal.packed) {
+          await markReady(c, o, actor(r).id, true);
+        } else {
+          await bump(c, o, "CHECKING");
+          await setReservation(c, o, "VERIFYING");
+          await event(c, o, "CHANGE_ACCEPTED", "Изменение принято. Магазин завершает проверку");
+        }
       }
       return readOrder(c, o.id, actor(r));
     });
@@ -1173,16 +1241,15 @@ export async function registerOrders(app: FastifyInstance) {
   app.get("/staff/queue", async (r) =>
     tx(async (c) => {
       const filter = (r.query as any).filter;
-      const where =
-        filter === "checking"
-          ? "status IN ('CHECKING','AWAITING_CUSTOMER')"
-          : filter === "pickup"
-            ? "status IN ('READY_FOR_PICKUP','HANDOVER')"
-            : filter === "shipping"
-              ? "method<>'PICKUP' AND status NOT IN ('FULFILLED','CANCELLED','EXPIRED','CLOSED','RETURNED')"
-              : filter === "problems"
-                ? "exception=true"
-                : "status NOT IN ('FULFILLED','CANCELLED','EXPIRED','CLOSED','RETURNED')";
+      const lanes = {
+        checking: "status IN ('CHECKING','AWAITING_CUSTOMER')",
+        pickup: "status IN ('READY_FOR_PICKUP','HANDOVER')",
+        shipping: "method<>'PICKUP' AND status IN ('PREPARING','DISPATCH_READY','IN_FULFILLMENT','RETURNING')",
+      };
+      const where = filter === "checking" || filter === "pickup" || filter === "shipping"
+        ? lanes[filter as keyof typeof lanes]
+        : filter === "problems" ? "exception=true"
+        : "status NOT IN ('FULFILLED','CANCELLED','EXPIRED','CLOSED','RETURNED')";
       const rows = (
         await c.query(
           `SELECT * FROM orders WHERE ${where} ORDER BY COALESCE(pickup_deadline,dispatch_deadline,verify_by),id LIMIT 200 FOR UPDATE`,
@@ -1195,7 +1262,13 @@ export async function registerOrders(app: FastifyInstance) {
           'SELECT id,entity_id AS "entityId",item_id AS "itemId",order_id AS "orderId",kind,message,assigned_to AS "assignedTo",created_at AS "createdAt" FROM operation_issues WHERE state=\'OPEN\' ORDER BY created_at LIMIT 200',
         )
       ).rows;
-      return { orders, issues };
+      const counts = (await c.query(
+        `SELECT count(*) FILTER (WHERE ${lanes.checking})::int AS checking,
+                count(*) FILTER (WHERE ${lanes.pickup})::int AS pickup,
+                count(*) FILTER (WHERE ${lanes.shipping})::int AS shipping
+           FROM orders`,
+      )).rows[0];
+      return { orders, issues, counts };
     }),
   );
   app.post("/staff/orders/:id/assign", async (r) => {
@@ -1218,6 +1291,54 @@ export async function registerOrders(app: FastifyInstance) {
       await bump(c, o);
       await audit(c, actor(r).id, "orders.assign", "order", o.id);
       return readOrder(c, o.id, actor(r));
+    });
+  });
+  app.post("/staff/orders/:id/pack", async (r) => {
+    const body = z.union([
+      z.object({ version, foundItemIds: ids }).strict(),
+      z.object({ version, unavailable: z.literal(true) }).strict(),
+    ]).parse(r.body);
+    const employee = actor(r);
+    assert(employee.role === "STAFF" || employee.role === "OWNER", 403, "FORBIDDEN", "Нет доступа к сборке");
+    return command(r, "orders.pack:" + id(r), body, async (c) => {
+      const o = await lockedOrder(c, id(r), employee);
+      await expireOrder(c, o);
+      expected(o, body.version);
+      assert(o.status === "CHECKING" && !o.cancel_requested, 409, "STAGE", "Обновите заказ и проверьте его статус");
+      assert(!o.assigned_to || o.assigned_to === employee.id, 409, "ASSIGNED", "Заказ собирает другой сотрудник");
+      const lines = (await orderLines(c, o.id)).filter(l => l.outcome === "RESERVED");
+      assert(lines.length, 409, "LINES", "В заказе нет вещей для сборки");
+      if ("unavailable" in body) {
+        await cancelDirect(c, o, lines, employee.id, true, "unavailable");
+        return readOrder(c, o.id, employee);
+      }
+      const found = lines.filter(l => body.foundItemIds.includes(l.item_id));
+      assert(found.length === body.foundItemIds.length, 422, "LINES", "Вещь не входит в заказ");
+      await lockItems(c, lines.map(l => l.item_id));
+      await c.query(
+        "UPDATE order_lines SET checked=(item_id=ANY($2::uuid[])) WHERE order_id=$1 AND outcome='RESERVED'",
+        [o.id, body.foundItemIds],
+      );
+      await setPhysical(c, body.foundItemIds, "PICKED", employee.id, "Отложено для покупателя");
+      await audit(c, employee.id, "orders.pack", "order", o.id, { foundItemIds: body.foundItemIds });
+      if (found.length === lines.length) {
+        await markReady(c, o, employee.id);
+      } else {
+        const missing = lines.filter(l => !body.foundItemIds.includes(l.item_id));
+        const titles = (rows: typeof lines) => rows.map(l => "«" + l.snapshot.title + "»").join(", ");
+        const amount = new Intl.NumberFormat("ru-BY", {
+          style: "currency", currency: "BYN", currencyDisplay: "code",
+        }).format(found.reduce((sum, l) => sum + l.price_minor, 0) / 100);
+        const message = "Заказ №" + o.number + " готов частично.\n\n" +
+          (o.method === "PICKUP" ? "К выдаче" : "К отправке") + " · " + titles(found) +
+          "\nНет в наличии · " + titles(missing) + "\nИтого · " + amount +
+          "\n\nПодтвердите, пожалуйста, что согласны с новым составом заказа.";
+        await proposeChange(c, o, employee.id, lines, {
+          lineIds: found.map(l => l.id), message, reason: "missing",
+          respondBy: pickupDeadline(await now(c), (await getSettings(c)).calendar).toISOString(),
+        }, true);
+      }
+      return readOrder(c, o.id, employee);
     });
   });
   app.post("/staff/orders/:id/verify", async (r) => {
@@ -1312,49 +1433,7 @@ export async function registerOrders(app: FastifyInstance) {
         "NOT_VERIFIED",
         "Сначала проверьте наличие сохраняемых вещей",
       );
-      const missing = lines.filter((l) => !body.lineIds.includes(l.id));
-      await lockItems(
-        c,
-        lines.map((l) => l.item_id),
-      );
-      await setPhysical(
-        c,
-        missing.map((l) => l.item_id),
-        "INSPECTION",
-        actor(r).id,
-        "Недостача или изменение состава",
-      );
-      for (const l of missing)
-        await issue(
-          c,
-          l.item_id,
-          "QUALITY_CHECK",
-          "Недостача/несоответствие при сборке. Нужен осмотр",
-          o.id,
-          l.item_id,
-        );
-      await c.query("UPDATE orders SET proposal=$2 WHERE id=$1", [
-        o.id,
-        JSON.stringify({
-          lineIds: body.lineIds,
-          message: body.message,
-          respondBy: body.respondBy,
-          previousStatus: o.status,
-        }),
-      ]);
-      await bump(c, o, "AWAITING_CUSTOMER");
-      await setReservation(c, o, "CHANGE_PENDING");
-      await event(
-        c,
-        o,
-        "CHANGE_PROPOSED",
-        "Магазин предложил изменение состава или условий. Откройте обращение",
-        { deadline: body.respondBy, variant: body.reason === "missing" && missing.length > 0 ? "missing" : "other" },
-      );
-      await audit(c, actor(r).id, "orders.propose", "order", o.id, {
-        lineIds: body.lineIds,
-        respondBy: body.respondBy,
-      });
+      await proposeChange(c, o, actor(r).id, lines, body);
       return readOrder(c, o.id, actor(r));
     });
   });

@@ -214,3 +214,25 @@ assert.equal((await get('/settings')).name, 'Лучок');
 assert.equal((await get('/me/orders')).orders.length, 0);
 assert.equal(one.network.length, 1);
 console.log('PASS: local price/defect/category/photo/settings edit, optimistic versions, contacts stripped from persistence, reload resets personal data, independent visitor, profile clear, full demo reset; only seed fetch uses network');
+
+for (const count of [0, 1, 2]) {
+  const demo = browser();
+  const draft = await demo.ok('/me/checkout-draft');
+  const ids = data.items.slice(0, 2).map(item => item.id);
+  const lease = await demo.ok('/checkout/leases', 'POST', { itemIds: ids });
+  const order = await demo.ok('/orders', 'POST', { ...draft, phone: personal.phone, method: 'PICKUP', leaseId: lease.id, settingsVersion: lease.rules.version, termsAccepted: true });
+  const { user } = await demo.ok('/demo/role', 'POST', { role: 'STAFF' });
+  const path = '/staff/orders/' + order.id;
+  const assigned = await demo.ok(path + '/assign', 'POST', { version: order.version });
+  assert.equal(assigned.assignedTo, user.id);
+  const result = await demo.ok(path + '/pack', 'POST', { version: assigned.version, ...(count ? { foundItemIds: ids.slice(0, count) } : { unavailable: true }) });
+  assert.equal(result.status, ['CANCELLED', 'AWAITING_CUSTOMER', 'READY_FOR_PICKUP'][count]);
+  if (count === 1) {
+    await demo.ok('/demo/role', 'POST', { role: 'BUYER' });
+    const accepted = await demo.ok('/orders/' + order.id + '/proposal-response', 'POST', { version: result.version, accept: true });
+    assert.equal(accepted.status, 'READY_FOR_PICKUP');
+    assert.equal(accepted.totalMinor, data.items[0].priceMinor);
+  }
+  assert.equal(demo.network.length, 1);
+}
+console.log('PASS: complete, partial and unavailable packing stay in the local demo');
