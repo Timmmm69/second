@@ -29,7 +29,8 @@ test("one buyer across bot, catalog, publication, outbox retries and release", a
   const photo = randomUUID();
   const directory = path.join(config.mediaDir, photo);
   const user = buyer.id;
-  const nonce = randomUUID().slice(0, 8);
+  // Keep a numeric suffix separate from the size so it cannot look like a phone number.
+  const nonce = "test" + randomUUID().slice(0, 8);
   const previous = (await pool.query("SELECT bot_channel,bot_channel_update_id FROM users WHERE id=$1", [user]))
     .rows[0];
   await pool.query("UPDATE users SET bot_channel_update_id=NULL WHERE id=$1", [user]);
