@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { installMobileMocks, updateTelegram, sampleId } from "./helpers.js";
+import { installMobileMocks, layoutFrames, updateTelegram, sampleId } from "./helpers.js";
 import type { Item, Media } from "../../client/types.js";
 
 async function editorFixture(page: Page, browserName: string, firstUpload?: Promise<void>) {
@@ -274,8 +274,8 @@ test("staff editor saves ordered categories and integer quantity", async ({ page
 test("staff returns to the same filtered row after editing from a long list", async ({ page, browserName }) => {
   const mobile = await installMobileMocks(page, browserName);
   const items: Item[] = Array.from({ length: 160 }, (_, index) => ({
-    id: "item-" + index, sku: "SKU-" + index, title: "Партия " + String(index).padStart(3, "0"),
-    category: "tops", priceMinor: 1000, publication: "DRAFT", physical: "INTAKE",
+    id: "item-" + index, sku: "SKU-" + index, title: index === 0 ? "Другая поставка" : "Партия " + String(index).padStart(3, "0"),
+    category: "tops", priceMinor: 1000, publication: index === 1 ? "PUBLISHED" : "DRAFT", physical: "INTAKE",
     version: 1, attributes: {}, measurements: {}, media: [], available: false,
   }));
   await page.route("**/api/auth/me", route => route.fulfill({ json: {
@@ -299,9 +299,13 @@ test("staff returns to the same filtered row after editing from a long list", as
   await page.goto("/#/staff/items");
   await page.getByLabel("Найти вещь").fill("Партия");
   await page.getByRole("button", { name: "Черновики" }).click();
-  const row = page.locator(".staff-item-row").filter({ hasText: "Партия 080" });
-  await expect(row).toBeVisible();
-  await row.evaluate(el => el.scrollIntoView({ block: "center" }));
+  // Each filter removes a different row. Wait for the debounced search and the state filter.
+  const rows = page.locator(".staff-item-row");
+  await expect(rows).toHaveCount(items.length - 2);
+  const row = rows.filter({ hasText: "Партия 080" });
+  await row.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await layoutFrames(page);
+  await expect(row).toBeInViewport();
   const before = await row.boundingBox();
   expect(before).not.toBeNull();
   await row.getByRole("button").click();
@@ -309,6 +313,7 @@ test("staff returns to the same filtered row after editing from a long list", as
   await page.getByRole("button", { name: "Назад", exact: true }).click();
   await expect(page.getByLabel("Найти вещь")).toHaveValue("Партия");
   await expect(page.getByRole("button", { name: "Черновики" })).toHaveClass(/selected/);
+  await expect(rows).toHaveCount(items.length - 2);
   await expect(row).toBeInViewport();
   await expect.poll(async () => {
     const after = await row.boundingBox();
