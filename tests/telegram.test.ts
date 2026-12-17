@@ -47,10 +47,32 @@ test("buyer messages distinguish confirmed business facts and never interpolate 
   assert.match(order("RETURN_RECEIVED", "inspected")!.text, /осмотрели/);
   assert.match(order("RETURN_RECEIVED", "buyer")!.text, /рассмотрения вашего возврата/);
   assert.equal(messages.order({ type: "ORDER_CREATED", orderId: id, number: "<b>4", method: "PICKUP" }), null);
-  assert.equal(messages.reply("WELCOME_FIRST").photo_file_id, undefined);
   assert.match(messages.reply("SUPPORT").text, /Контакт магазина пока не указан/);
   assert.match(telegramMessages(origin, "luchok_test_bot", "shop_contact").reply("SUPPORT").text, /укажите её номер/);
   assert.equal(messages.ownerIssue("NOTIFICATION_FAILED"), null);
+});
+
+test("welcome offers tracking, shop location and contact before the buyer has orders", () => {
+  const bot = telegramMessages(origin, "luchok_test_bot", "@shop_contact");
+  const first = bot.reply("WELCOME_FIRST");
+  assert.equal(first.photo_file_id, origin + "/luchok-welcome.jpg");
+  assert.equal(first.parse_mode, "HTML");
+  assert.match(first.text, /Не нашли то, что искали/);
+  assert.ok(first.text.length <= 1024);
+  assert.deepEqual(first.reply_markup.inline_keyboard, [
+    [{ text: "🛍 Магазин", web_app: { url: origin + "/?launch=catalog" } },
+      { text: "🔔 Отслеживать", callback_data: "find" }],
+    [{ text: "📍 Где мы", web_app: { url: origin + "/?launch=about" } },
+      { text: "💬 Написать нам", url: "https://t.me/shop_contact" }],
+  ]);
+  const fallback = telegramMessages(origin, "luchok_test_bot").reply("WELCOME_FIRST", "file-id");
+  assert.equal(fallback.photo_file_id, "file-id");
+  assert.deepEqual(fallback.reply_markup.inline_keyboard[1][1], {
+    text: "💬 Написать нам", web_app: { url: origin + "/?launch=support" },
+  });
+  const returning = bot.reply("WELCOME_RETURN");
+  assert.equal(returning.photo_file_id, undefined);
+  assert.deepEqual(returning.reply_markup.inline_keyboard[2].map(b => b.text), ["Мои заявки", "Мои поиски"]);
 });
 
 test("Minsk deadline and last-day window follow store hours and require two hours left", () => {

@@ -115,6 +115,7 @@ test("one buyer across bot, catalog, publication, outbox retries and release", a
   const older = await publish();
   assert.equal((await call("POST", "", { criteria: {} })).statusCode, 422);
   assert.equal(await bot("Где мой заказ на тренч 52?"), undefined);
+  assert.match((await bot("find", true)).text, /Какую вещь будем отслеживать/);
   const draft = await bot("тренч 52");
   const edit = draft.reply_markup.inline_keyboard.flat().find((b: any) => b.callback_data?.startsWith("edit:"));
   const choices = await bot(edit.callback_data, true);

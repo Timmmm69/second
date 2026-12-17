@@ -603,7 +603,7 @@ test("Telegram replies are transactional, private and independent of opt-in", as
   const deliver = async (chatId: string, message: { text: string }) => {
     sends++;
     assert.equal(chatId, String(telegramId));
-    assert.match(message.text, /Добро пожаловать/);
+    assert.match(message.text, /Привет из «Лучка»/);
     return { ok: true, messageId: 723 };
   };
   const welcome = replies[2].id;

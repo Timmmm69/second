@@ -87,7 +87,11 @@ export function telegramMessages(origin: string, bot: string, contact?: string) 
     return web(buttonText[name], id ? `${name}_${id}` : name);
   };
   const find = [{text:"Найти вещь",callback_data:"find"},{text:"Мои поиски",callback_data:"list"}];
-  const hint = "\n\nСкажите, что ищете, например «тренч 52» или «синие водолазки». Покажу, что есть сейчас, и бесплатно сообщу, когда появится подходящая вещь.";
+  const hint = "\n\nНе нашли нужную вещь? Включите отслеживание, и мы пришлём фото и цену, когда она появится.";
+  const welcomeMenu: Button[][] = [
+    [web("🛍 Магазин", "catalog"), { text: "🔔 Отслеживать", callback_data: "find" }],
+    [web("📍 Где мы", "about"), { ...button("support"), text: "💬 Написать нам" }],
+  ];
   const menu = [[button("catalog")], [button("orders"), button("support")],find];
   const message = (text: string, inline_keyboard: Button[][]): TelegramMessage => ({ text, reply_markup: { inline_keyboard } });
   return {
@@ -95,10 +99,20 @@ export function telegramMessages(origin: string, bot: string, contact?: string) 
       switch (kind) {
         case "WELCOME_FIRST":
           return {
-            ...message("Добро пожаловать в «Лучок»!\n\nВыбирайте вещи, бронируйте их на примерку или оформляйте доставку прямо в Telegram.\n\nЗдесь будут уведомления по вашим заявкам, если вы их включите."+hint, menu),
-            ...(photo ? { photo_file_id: photo } : {}),
+            ...message([
+              "<b>Привет из «Лучка» 🧡</b>",
+              "Мы — секонд-хенд в Минске. Каждая вещь у нас в одном экземпляре.",
+              "Бронируйте вещи бесплатно и примеряйте в магазине. По Беларуси отправляем почтой.",
+              "<b>Не нашли то, что искали?</b>",
+              "Расскажите нам, какая вещь вам нужна, и включите отслеживание.",
+              "Как только она появится в магазине, мы пришлём вам уведомление с фотографией и ценой. Это бесплатно!",
+            ].join("\n\n"), welcomeMenu),
+            parse_mode: "HTML",
+            photo_file_id: photo || new URL("/luchok-welcome.jpg", origin).href,
           };
-        case "WELCOME_RETURN": return message("Выберите вещи в магазине или откройте свои заявки."+hint, menu);
+        case "WELCOME_RETURN": return message("С возвращением в «Лучок» 🧡" + hint, [
+          ...welcomeMenu, [button("orders"), { text: "Мои поиски", callback_data: "list" }],
+        ]);
         case "HELP":
           return hasSupport
             ? message("Вы можете открыть магазин, посмотреть свои заявки или написать нам. Бот присылает уведомления, а на вопросы отвечает сотрудник магазина."+hint, menu)

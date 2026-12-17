@@ -77,7 +77,7 @@ export async function searchDialog(c: PoolClient, user: string, update: number, 
       describe(q) +
         "\n" +
         line +
-        "\n\nПрислать сюда фото и цену, когда появится подходящая вещь? Это бесплатно 💚\n" +
+        "\n\nПрислать сюда фото и цену, когда появится подходящая вещь? Это бесплатно 🧡\n" +
         cadence(draft.frequency ?? defaultFrequency(q)),
       keyboard,
       q,
@@ -86,7 +86,10 @@ export async function searchDialog(c: PoolClient, user: string, update: number, 
   const [op, key, version] = data.split(":");
   if (op === "find" || text === "/find") {
     await remember({ q: {}, mode: "write" });
-    return send("Что мне найти? Напишите, например, «тренч 52» или «синие водолазки».");
+    return send(
+      "Какую вещь будем отслеживать?\n\nНапишите, например, «бежевый тренч 52» или «синие водолазки». " +
+      "Проверим, что есть в магазине, и предложим включить уведомления о новых поступлениях.",
+    );
   }
   if (op === "list" || text === "/searches" || op === "end") {
     await reset();
