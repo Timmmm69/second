@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import Fastify from "fastify";
 import { pool, tx } from "../server/db.js";
 import { migrate } from "../server/migrate.js";
+import { readItems, registerCatalog } from "../server/catalog.js";
 import {
   registerOrders,
   createLease,
@@ -75,10 +76,11 @@ async function item() {
   await tx((c) => setPhysical(c, [id], "AVAILABLE", staff.id, "test fixture"));
   return id;
 }
-async function newOrder(method = "PICKUP", count = 1) {
+async function newOrder(method = "PICKUP", count = 1, quantity?: number) {
   const itemIds = await Promise.all(
     Array.from({ length: count }, () => item()),
   );
+  if (quantity) await pool.query("UPDATE items SET quantity=$2 WHERE id=ANY($1::uuid[])", [itemIds, quantity]);
   const lease = await createLease(buyer, randomUUID(), { itemIds });
   const o: any = await confirmOrder(buyer, randomUUID(), {
     leaseId: lease.id,
@@ -133,6 +135,7 @@ before(async () => {
   }
   await pool.query("UPDATE store_settings SET value=$1", [settings]);
   await registerOrders(app);
+  await registerCatalog(app);
   await app.ready();
 });
 after(async () => {
@@ -413,6 +416,75 @@ test("T09 lease expires while waiting for item lock; confirmation rejected", asy
   c.release();
   await rejection;
 });
+test("counted stock isolates simultaneous buyers, sale, release and inspected return", async () => {
+  const id = await item();
+  const { version } = (await pool.query("UPDATE items SET quantity=2 WHERE id=$1 RETURNING version", [id])).rows[0];
+  const settingsVersion = (await pool.query("SELECT version FROM store_settings")).rows[0].version;
+  const remaining = async () => (await readItems([id]))[0]!.quantity;
+  const buy = (actor: Actor) => api(actor, "POST", "/orders", {
+    method: "PICKUP", phone: "+375291234567", termsAccepted: true, items: [{ id, version }], settingsVersion,
+  });
+  const results = await Promise.all(users.slice(2, 7).map(buy));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 200, 409, 409, 409]);
+  const [first, second] = results.filter(r => r.status === 200);
+  const customer = users[results.indexOf(first) + 2];
+  assert.equal(await remaining(), 0);
+  const ready = await verified(first.body, [id]);
+  const own = (await api(customer, "GET", "/orders/" + ready.id)).body;
+  const handover = await api(staff, "POST", `/staff/orders/${ready.id}/handovers`, {
+    version: ready.version, code: own.pickupCode,
+  });
+  const sale = await api(staff, "POST", `/staff/handovers/${handover.body.id}/complete`,
+    { acceptedLineIds: [own.lines[0].id] });
+  assert.equal(sale.status, 200, JSON.stringify(sale.body));
+  assert.equal(await remaining(), 0);
+  const ret = await api(staff, "POST", "/staff/returns", {
+    orderId: own.id, lineIds: [own.lines[0].id], reason: "Вернули один экземпляр",
+  });
+  const received = await api(staff, "POST", `/staff/returns/${ret.body.id}/receive`, { version: 1 });
+  assert.equal(received.status, 200, JSON.stringify(received.body));
+  assert.equal(await remaining(), 0);
+  const key = randomUUID();
+  const restore = () => api(owner, "POST", `/owner/returns/${ret.body.id}/resolve`,
+    { version: 2, suitable: true, restoreToSale: true, note: "Осмотрено, возвращено в зал" }, key);
+  const restored = await restore();
+  assert.equal(restored.status, 200, JSON.stringify(restored.body));
+  assert.equal((await restore()).status, 200);
+  assert.equal(await remaining(), 1);
+  const claims = await pool.query("SELECT owner_id FROM inventory_claim WHERE item_id=$1", [id]);
+  assert.deepEqual(claims.rows, [{ owner_id: second.body.id }]);
+  const lease = await createLease(buyer, randomUUID(), { itemIds: [id] });
+  assert.equal(await remaining(), 0);
+  assert.equal((await api(buyer, "DELETE", "/checkout/leases/" + lease.id)).status, 200);
+  assert.equal(await remaining(), 1);
+  assert.equal((await pool.query("SELECT owner_id FROM inventory_claim WHERE item_id=$1", [id])).rows[0].owner_id, second.body.id);
+});
+
+test("a counted counter sale and a cancelled unit do not block other units or release a checkout", async () => {
+  const id = await item();
+  await pool.query("UPDATE items SET quantity=3 WHERE id=$1", [id]);
+  const stock = async () => (await readItems([id], true))[0]!;
+  const lease = await createLease(buyer, randomUUID(), { itemIds: [id] });
+  for (const sold of [true, false]) {
+    const start = await api(staff, "POST", "/staff/availability-operations", { itemIds: [id] });
+    const done = await api(staff, "POST", `/staff/availability-operations/${start.body.id}/complete`, { sold });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+  }
+  const pending = await stock();
+  assert.equal(pending.quantity, 0);
+  assert.ok(pending.inspectionId);
+  const result = await api(staff, "POST", `/staff/items/${id}/inspect`, {
+    version: pending.version, inspectionId: pending.inspectionId, suitable: true,
+  });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal((await stock()).quantity, 1);
+  const order = await confirmOrder(buyer, randomUUID(), {
+    leaseId: lease.id, method: "PICKUP", phone: "+375291234567", termsAccepted: true,
+  });
+  assert.equal(order.lines.length, 1);
+  assert.equal((await stock()).quantity, 1);
+});
+
 test("T01/T15 pickup partial handover with idempotent lost-response retry", async () => {
   const { o, itemIds } = await newOrder("PICKUP", 3);
   const ready = await verified(o, itemIds);
@@ -1359,8 +1431,8 @@ test("T18 concurrent cancellation versus carrier acceptance never releases dispa
 });
 
 
-async function acceptedParcel(method = "BELPOST", count = 1) {
-  const { o, itemIds } = await newOrder(method, count);
+async function acceptedParcel(method = "BELPOST", count = 1, quantity?: number) {
+  const { o, itemIds } = await newOrder(method, count, quantity);
   const ready = await verified(o, itemIds);
   const registered = await api(staff, "POST", "/staff/shipments", {
     orderId: o.id, version: ready.version, tracking: "CORRECT-" + randomUUID(), source: "Тест оформления",
@@ -1372,6 +1444,20 @@ async function acceptedParcel(method = "BELPOST", count = 1) {
   assert.equal(sent.status, 200, JSON.stringify(sent.body));
   return { current: sent.body, itemIds };
 }
+test("a counted parcel can return to stock without releasing another buyer's hold", async () => {
+  const { current, itemIds } = await acceptedParcel("BELPOST", 1, 3);
+  const lease = await createLease(users[3], randomUUID(), { itemIds });
+  assert.equal((await readItems(itemIds))[0]!.quantity, 1);
+  const result = await api(owner, "POST", `/staff/shipments/${current.shipment.id}/events`, {
+    version: current.version, status: "RETURN_RECEIVED", confirmedReceipt: true,
+    restoreToSale: true, source: "Вещь получена и проверена",
+  });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal((await readItems(itemIds))[0]!.quantity, 2);
+  const claims = await pool.query("SELECT owner_id FROM inventory_claim WHERE item_id=$1", [itemIds[0]]);
+  assert.deepEqual(claims.rows, [{ owner_id: lease.id }]);
+});
+
 test("owner can undo erroneous acceptance without releasing stock or deleting tracking; retry is idempotent", async () => {
   const { current, itemIds } = await acceptedParcel();
   const path = `/staff/shipments/${current.shipment.id}/correct`;

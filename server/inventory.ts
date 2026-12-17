@@ -11,6 +11,8 @@ export type ItemRow = {
   title: string;
   description: string;
   category: string;
+  extra_categories: string[];
+  quantity: number | null;
   price_minor: number;
   publication: string;
   physical: string;
@@ -57,26 +59,27 @@ export async function releaseClaims(
   c: PoolClient,
   ids: string[],
   reason: string,
+  ownerId: string | null,
 ) {
   if (!ids.length) return;
+  // Null is used only for expired checkout holds. Never release a neighbour's
+  // reservation, even when two orders contain the same product.
   await c.query(
-    `INSERT INTO claim_history(item_id,owner_type,owner_id,user_id,action,reason) SELECT item_id,owner_type,owner_id,user_id,'RELEASED',$2 FROM inventory_claim WHERE item_id=ANY($1::uuid[])`,
-    [ids, reason],
+    `WITH released AS (
+       DELETE FROM inventory_claim WHERE item_id=ANY($1::uuid[]) AND
+         (owner_id=$3 OR ($3 IS NULL AND owner_type='CHECKOUT' AND expires_at<=clock_timestamp()))
+       RETURNING *
+     ), history AS (
+       INSERT INTO claim_history(item_id,owner_type,owner_id,user_id,action,reason)
+       SELECT item_id,owner_type,owner_id,user_id,'RELEASED',$2 FROM released
+     )
+     UPDATE items i SET quantity=quantity-1,version=i.version+1,updated_at=clock_timestamp()
+       FROM released r WHERE i.id=r.item_id AND i.quantity IS NOT NULL AND r.owner_type<>'CHECKOUT'`,
+    [ids, reason, ownerId],
   );
-  await c.query("DELETE FROM inventory_claim WHERE item_id=ANY($1::uuid[])", [
-    ids,
-  ]);
 }
 export async function expireCheckoutClaims(c: PoolClient, ids: string[]) {
-  const { rows } = await c.query(
-    `SELECT item_id FROM inventory_claim WHERE item_id=ANY($1::uuid[]) AND owner_type='CHECKOUT' AND expires_at<=clock_timestamp()`,
-    [ids],
-  );
-  await releaseClaims(
-    c,
-    rows.map((r) => r.item_id),
-    "checkout ttl",
-  );
+  await releaseClaims(c, ids, "checkout ttl", null);
 }
 export async function claimItems(
   c: PoolClient,
@@ -87,10 +90,16 @@ export async function claimItems(
   expiresAt: Date | null,
 ) {
   for (const itemId of [...ids].sort()) {
-    await c.query(
-      "INSERT INTO inventory_claim(item_id,owner_type,owner_id,user_id,expires_at) VALUES($1,$2,$3,$4,$5)",
+    const claimed = await c.query(
+      `INSERT INTO inventory_claim(item_id,owner_type,owner_id,user_id,expires_at,slot)
+       SELECT i.id,$2,$3,$4,$5,s FROM items i
+       CROSS JOIN LATERAL generate_series(1,least(coalesce(i.quantity,1),
+         1+(SELECT count(*)::int FROM inventory_claim WHERE item_id=i.id))) s
+       WHERE i.id=$1 AND NOT EXISTS (SELECT FROM inventory_claim WHERE item_id=i.id AND slot=s)
+       LIMIT 1`,
       [itemId, type, ownerId, userId, expiresAt],
     );
+    if (!claimed.rowCount) throw new AppError(409, "AVAILABILITY_CONFLICT", "Нет свободных экземпляров");
     await c.query(
       `INSERT INTO claim_history(item_id,owner_type,owner_id,user_id,action) VALUES($1,$2,$3,$4,'CLAIMED')`,
       [itemId, type, ownerId, userId],
@@ -117,8 +126,8 @@ export async function convertClaims(
       "Закрепление вещей изменилось. Обновите обращение",
     );
   await c.query(
-    `INSERT INTO claim_history(item_id,owner_type,owner_id,user_id,action) SELECT item_id,owner_type,owner_id,user_id,'CONVERTED' FROM inventory_claim WHERE item_id=ANY($1::uuid[])`,
-    [ids],
+    `INSERT INTO claim_history(item_id,owner_type,owner_id,user_id,action) SELECT item_id,owner_type,owner_id,user_id,'CONVERTED' FROM inventory_claim WHERE item_id=ANY($1::uuid[]) AND owner_type=$2 AND owner_id=$3`,
+    [ids, type, ownerId],
   );
 }
 export async function setPhysical(
@@ -127,14 +136,35 @@ export async function setPhysical(
   physical: string,
   actorId: string | null = null,
   reason = "",
+  operationId?: string,
 ) {
   if (!ids.length) return;
   await c.query(
-    "UPDATE items SET physical=$2,version=version+1,updated_at=clock_timestamp() WHERE id=ANY($1::uuid[])",
-    [ids, physical],
+    "UPDATE items SET physical=$2,version=version+1,updated_at=clock_timestamp() WHERE id=ANY($1::uuid[]) AND ($3::uuid IS NULL OR quantity IS NULL)",
+    [ids, physical, operationId ?? null],
   );
+  if (operationId) {
+    if (physical === "AVAILABLE" || physical === "WRITTEN_OFF") {
+      // Only an inspected unit can be returned to stock, at most once.
+      await c.query(
+        `WITH inspected AS (
+           UPDATE stock_units SET physical=$3 WHERE item_id=ANY($1::uuid[]) AND operation_id=$2
+             AND physical='INSPECTION' RETURNING item_id
+         ) UPDATE items SET quantity=quantity+CASE WHEN $3='AVAILABLE' THEN 1 ELSE 0 END,
+           version=version+1,updated_at=clock_timestamp() WHERE id IN (SELECT item_id FROM inspected)`,
+        [ids, operationId, physical],
+      );
+    } else {
+      await c.query(
+        `INSERT INTO stock_units(item_id,operation_id,physical)
+         SELECT id,$2,$3 FROM items WHERE id=ANY($1::uuid[]) AND quantity IS NOT NULL
+         ON CONFLICT (item_id,operation_id) DO UPDATE SET physical=excluded.physical`,
+        [ids, operationId, physical],
+      );
+    }
+  }
   for (const id of ids)
-    await audit(c, actorId, "inventory." + physical, "item", id, { reason });
+    await audit(c, actorId, "inventory." + physical, "item", id, { reason, operationId });
 }
 export async function assertAvailable(c: PoolClient, items: ItemRow[]) {
   await expireCheckoutClaims(
@@ -142,24 +172,12 @@ export async function assertAvailable(c: PoolClient, items: ItemRow[]) {
     items.map((i) => i.id),
   );
   const { rows } = await c.query(
-    "SELECT item_id FROM inventory_claim WHERE item_id=ANY($1::uuid[])",
+    "SELECT id FROM searchable_items WHERE id=ANY($1::uuid[])",
     [items.map((i) => i.id)],
   );
-  const occupied = new Set(rows.map((r) => r.item_id));
-  const blocked = (
-    await c.query(
-      "SELECT DISTINCT item_id FROM operation_issues WHERE item_id=ANY($1::uuid[]) AND state='OPEN' AND kind IN ('NOT_FOUND','QUALITY','QUALITY_CHECK','INSPECTION','RETURN_INSPECTION')",
-      [items.map((i) => i.id)],
-    )
-  ).rows;
-  for (const row of blocked) occupied.add(row.item_id);
+  const available = new Set(rows.map((r) => r.id));
   const conflicts = items
-    .filter(
-      (i) =>
-        i.publication !== "PUBLISHED" ||
-        i.physical !== "AVAILABLE" ||
-        occupied.has(i.id),
-    )
+    .filter((i) => !available.has(i.id))
     .map((i) => ({
       itemId: i.id,
       reason: "Вещь уже закреплена или снята с продажи",
@@ -193,6 +211,7 @@ export async function itemSnapshot(c: PoolClient, i: ItemRow) {
     title: i.title,
     description: i.description,
     category: i.category,
+    categories: [i.category, ...i.extra_categories].slice(0, 2),
     priceMinor: i.price_minor,
     version: i.version,
     hasDefect: i.has_defect ?? false,
@@ -278,7 +297,12 @@ export async function issue(
   message: string,
   orderId: string | null = null,
   itemId: string | null = null,
+  operationId = orderId,
 ) {
+  if (itemId && operationId && entityId === itemId) {
+    const unit = await c.query("SELECT id FROM stock_units WHERE item_id=$1 AND operation_id=$2", [itemId, operationId]);
+    entityId = unit.rows[0]?.id ?? entityId;
+  }
   const inserted = await c.query(
     `INSERT INTO operation_issues(entity_id,kind,message,order_id,item_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(kind,entity_id) WHERE state='OPEN' DO NOTHING RETURNING id`,
     [entityId, kind, message, orderId, itemId],

@@ -771,6 +771,9 @@ textarea.field-control {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#editor-basic .select-multiple-summary {
+  white-space: normal;
+}
 .select-panel {
   display: none;
   position: fixed;

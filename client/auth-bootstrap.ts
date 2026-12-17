@@ -14,8 +14,19 @@ export function createAuthBootstrap<T>(
       pendingSession ??= readSession().finally(() => { pendingSession = null; });
       return pendingSession;
     }
-    if (!last || last.initData !== initData)
-      last = { initData, result: telegramLogin(initData) };
+    if (!last || last.initData !== initData) {
+      const result = telegramLogin(initData).catch((error) => {
+        // Only transient failures can be retried with the same signed launch.
+        if (last?.result === result && retryableLogin(error)) last = null;
+        throw error;
+      });
+      last = { initData, result };
+    }
     return last.result;
   };
+}
+
+export function retryableLogin(error: unknown) {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 0 || status === 429 || (status !== undefined && status >= 500);
 }

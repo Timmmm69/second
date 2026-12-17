@@ -28,6 +28,9 @@ export interface Item {
   title: string;
   description?: string;
   category: string;
+  categories?: string[];
+  quantity?: number;
+  inspectionId?: string;
   priceMinor: number;
   /** Set only for draft cards where price_minor is SQL NULL, not a real zero price. */
   priceMissing?: boolean;

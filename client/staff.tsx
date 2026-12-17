@@ -1,7 +1,7 @@
 import { unavailableMessage } from "../shared/packing";
 import { inferKind, inferColor, kinds } from "../shared/search.js";
 import { catalogAudiences, parseSizeInput, productColor, productSize } from "../shared/catalog-attributes.js";
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from "react";
 import { api, operationKey, readLocal, saveLocal } from "./api";
 import { clothingBrands, clothingColors, clothingSeasons, russianCountries, canonicalChoice } from "../shared/clothing-options";
 import { useApp } from "./context";
@@ -258,19 +258,42 @@ function draftDeletionMessage(result: DraftDeletion) {
     ? "Черновики удалены. Очистка части фотографий будет повторена."
     : "Удалено черновиков: " + result.deletedIds.length;
 }
+type StaffListPosition = { userId: string; q: string; state: string; offset: number; id: string; top: number; scrollY: number };
 function Items() {
   const { go, toast, user } = useApp();
-  const [q, setQ] = useState(""),
-    [state, setState] = useState(""),
+  const position = useRef<StaffListPosition | undefined>(
+    history.state?.staffList?.userId === user?.id ? history.state?.staffList : undefined,
+  );
+  const [q, setQ] = useState(position.current?.q ?? ""),
+    [offset, setOffset] = useState(position.current?.offset ?? 0),
+    [state, setState] = useState(position.current?.state ?? ""),
     [selecting, setSelecting] = useState(false),
     [selected, setSelected] = useState<Map<string, Item>>(() => new Map()),
     [bulkAction, setBulkAction] = useState<"delete" | "hide" | null>(null),
     [scan, setScan] = useState(false);
   const mutation = useMutation();
-  const { data, error, loading, reload } = useLoad<{ items: Item[] }>(
-    "/staff/items?q=" + encodeURIComponent(q) + "&state=" + state,
+  const [search, setSearch] = useState(q);
+  useEffect(() => {
+    if (q === search) return;
+    const timer = setTimeout(() => { setOffset(0); setSearch(q); }, 220);
+    return () => clearTimeout(timer);
+  }, [q, search]);
+  const { data, error, loading, reload } = useLoad<{ items: Item[]; nextOffset?: number }>(
+    "/staff/items?q=" + encodeURIComponent(search) + "&state=" + state + "&covers=1&offset=" + offset,
   );
+  const changePage = (next: number) => {
+    setOffset(next);
+    window.scrollTo({ top: 0, behavior: "instant" });
+  };
   const visible = data?.items ?? [];
+  useLayoutEffect(() => {
+    const saved = position.current;
+    if (!saved || !data || loading) return;
+    position.current = undefined;
+    const row = document.getElementById("staff-item-" + saved.id);
+    const top = row ? window.scrollY + row.getBoundingClientRect().top - saved.top : saved.scrollY;
+    window.scrollTo({ top, behavior: "instant" });
+  }, [data, loading]);
   const eligible = visible.filter(canSelectStaffItem);
   const allSelected = eligible.length > 0 && eligible.every((item) => selected.has(item.id));
   const drafts = [...selected.values()].filter(canDeleteDraft);
@@ -350,7 +373,7 @@ function Items() {
           <button
             key={key}
             className={state === key ? "selected" : ""}
-            onClick={() => setState(key)}
+            onClick={() => { setOffset(0); setState(key); }}
           >
             {label}
           </button>
@@ -415,7 +438,7 @@ function Items() {
       ) : (
         <div className="item-list">
           {visible.map((item) => (
-            <div className={"item-row staff-item-row" + (selecting && selected.has(item.id) ? " is-selected" : "")} key={item.id}>
+            <div id={"staff-item-" + item.id} className={"item-row staff-item-row" + (selecting && selected.has(item.id) ? " is-selected" : "")} key={item.id}>
               {selecting && (
                 <label className="bulk-select">
                   <input
@@ -432,9 +455,15 @@ function Items() {
                 className="staff-row-link"
                 disabled={selecting && (!canSelectStaffItem(item) || mutation.busy)}
                 aria-pressed={selecting ? selected.has(item.id) : undefined}
-                onClick={() => selecting ? toggle(item) : go("/staff/items/" + item.id)}
+                onClick={(event) => {
+                  if (selecting) return toggle(item);
+                  const top = event.currentTarget.parentElement!.getBoundingClientRect().top;
+                  const staffList = { userId: user?.id, q, state, offset, id: item.id, top, scrollY: window.scrollY };
+                  history.replaceState({ ...history.state, staffList }, "");
+                  go("/staff/items/" + item.id);
+                }}
               >
-                <Photo media={item.media[0]} alt={item.title} />
+                <Photo media={item.media[0]} alt={item.title} maxWidth={240} />
                 <div>
                   <strong>{item.title || "Новая вещь"}</strong>
                   {item.telegramSource && <p className="small-text">Из Telegram{item.telegramSource.incomplete && " · Не все фото загружены"}</p>}
@@ -443,7 +472,8 @@ function Items() {
                   </p>
                   <strong>{item.priceMissing ? "Цена не указана" : money(item.priceMinor)}</strong>
                   <p className="small-text">
-                    {statusNames[item.physical] || item.physical} ·{" "}
+                    {item.quantity == null ? statusNames[item.physical] || item.physical : `В наличии: ${item.quantity} шт.`}
+                    {item.inspectionId && " · На проверке"} ·{" "}
                     {statusNames[item.publication] || item.publication}
                   </p>
                 </div>
@@ -453,6 +483,12 @@ function Items() {
                 <a className="external-link" href={item.telegramSource.url} target="_blank" rel="noreferrer">Оригинал</a>}
             </div>
           ))}
+        </div>
+      )}
+      {!loading && (offset > 0 || data?.nextOffset != null) && (
+        <div className="button-stack">
+          {data?.nextOffset != null && <Button secondary onClick={() => changePage(data.nextOffset!)}>Следующая страница</Button>}
+          {offset > 0 && <Button secondary onClick={() => changePage(Math.max(0, offset - 300))}>Предыдущая страница</Button>}
         </div>
       )}
       {bulkAction && (
@@ -512,6 +548,8 @@ const initialItem = {
   description: "",
   sku: "",
   category: "",
+  categories: [] as string[],
+  quantity: "",
   priceMinor: 0,
   attributes: {
     sizeLabel: "",
@@ -609,6 +647,7 @@ function ItemEditor({ id }: { id: string }) {
     previewUrlsRef.current = urls;
     setPreviewUrls(urls);
   };
+  const selectedCategories = form.categories ?? (form.category ? [form.category] : []);
   const category = categories.find((entry) => entry.id === form.category);
   const showSize = Boolean(form.category) && !["сумки", "аксессуары"].includes(category?.name.trim().toLowerCase() ?? "");
   const previousSize = item && !editableSize(item) ? productSize(item.attributes) : "";
@@ -624,6 +663,8 @@ function ItemEditor({ id }: { id: string }) {
         description: item.description ?? "",
         sku: item.sku,
         category: item.category,
+        categories: item.categories ?? (item.category ? [item.category] : []),
+        quantity: item.quantity == null ? "" : String(item.quantity),
         priceMinor: item.priceMinor,
         attributes: { ...initialItem.attributes, ...item.attributes },
         measurements: item.measurements ?? {},
@@ -670,6 +711,7 @@ function ItemEditor({ id }: { id: string }) {
   if (parsedSize) Object.assign(attributes, parsedSize);
   const invalidSize = showSize && Boolean(size.trim()) && !parsedSize;
   const priceInput = price.trim().replace(",", ".");
+  const quantity = form.quantity?.trim() ?? "";
   const priceMinor = Math.round(Number(priceInput) * 100);
   const invalidMeasurements = Object.entries(measurementInputs)
     .filter(([, raw]) => raw.trim() && validMeasurement(raw) === null)
@@ -677,6 +719,8 @@ function ItemEditor({ id }: { id: string }) {
   const fieldErrors = {
     title: form.title.trim() ? undefined : "Укажите название вещи",
     category: form.category ? undefined : "Выберите категорию",
+    quantity: quantity && (!/^\d+$/.test(quantity) || Number(quantity) > 1000000)
+      ? "Укажите целое число от 0 до 1 000 000" : undefined,
     size: invalidSize ? "Введите размер с бирки, например S/M, 46 или 110 см" : undefined,
     price: !priceInput ? "Укажите цену" :
       !/^\d+(\.\d{1,2})?$/.test(priceInput) || priceMinor > 100000000 ? "Укажите цену от 0 до 1 000 000 BYN с точностью до копеек" : undefined,
@@ -686,6 +730,9 @@ function ItemEditor({ id }: { id: string }) {
     ...form,
     title: form.title.trim() || null,
     category: form.category || null,
+    categories: selectedCategories,
+    quantity: item && quantity === String(item.quantity ?? "") ? undefined
+      : quantity && !fieldErrors.quantity ? Number(quantity) : null,
     attributes,
     sku: form.sku.trim() || undefined,
     priceMinor: !fieldErrors.price ? priceMinor : null,
@@ -718,7 +765,7 @@ function ItemEditor({ id }: { id: string }) {
   const save = async () => {
     setAttempted(true);
     if (uploading || mediaBusy || draftSaving || invalidMeasurements.length || invalidSize ||
-      (priceInput && fieldErrors.price) ||
+      (priceInput && fieldErrors.price) || fieldErrors.quantity ||
       (item && item.publication !== "DRAFT" && missing.length)) {
       requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
       return;
@@ -912,7 +959,7 @@ function ItemEditor({ id }: { id: string }) {
       {item && (
         <div className="status-strip">
           <span>{statusNames[item.publication] || item.publication}</span>
-          <span>{statusNames[item.physical] || item.physical}</span>
+          <span>{item.quantity == null ? statusNames[item.physical] || item.physical : `В наличии: ${item.quantity} шт.`}</span>
           <span>Версия {item.version}</span>
         </div>
       )}
@@ -1040,15 +1087,20 @@ function ItemEditor({ id }: { id: string }) {
         />
         <Select
           label="Категория *"
+          multiple
           markEmpty
           error={attempted ? fieldErrors.category : undefined}
-          value={form.category}
-          onValueChange={(value) => set("category", value)}
+          value={selectedCategories}
+          onValueChange={(values) => {
+            setForm((current) => ({ ...current, category: values[0] ?? "", categories: values }));
+            setDirty(true);
+          }}
           searchPlaceholder="Найти категорию"
           options={categories
-            .filter((c) => !c.archived || c.id === form.category)
+            .filter((c) => !c.archived || selectedCategories.includes(c.id))
             .map((c) => ({ value: c.id, label: c.archived ? `${c.name} (в архиве)` : c.name }))}
         />
+        <p className="small-text">В карточке видны первые две категории. В поиске работают все выбранные.</p>
         <Field
           label="Цена, BYN *"
           markEmpty
@@ -1060,6 +1112,15 @@ function ItemEditor({ id }: { id: string }) {
             setPrice(e.target.value);
             setDirty(true);
           }}
+        />
+        <Field
+          label="Количество, шт."
+          inputMode="numeric"
+          value={form.quantity ?? ""}
+          error={attempted ? fieldErrors.quantity : undefined}
+          placeholder="Один экземпляр"
+          hint="Оставьте пустым для единственного экземпляра. Ноль убирает вещь из каталога."
+          onChange={(e) => set("quantity", e.target.value)}
         />
         <Field
           label="Место хранения"
@@ -1251,7 +1312,7 @@ function ItemEditor({ id }: { id: string }) {
                 </Button>
               </>
             )}
-            {item.physical === "INSPECTION" && (
+            {(item.physical === "INSPECTION" || item.inspectionId) && (
               <Button
                 secondary
                 disabled={mutation.busy}
@@ -1264,6 +1325,7 @@ function ItemEditor({ id }: { id: string }) {
                     mutation
                       .run<Item>(`/staff/items/${id}/inspect`, {
                         version: item.version,
+                        inspectionId: item.inspectionId,
                         suitable: true,
                         reason: "Физически осмотрена и возвращена в зал",
                       })
@@ -1272,10 +1334,10 @@ function ItemEditor({ id }: { id: string }) {
                       });
                 }}
               >
-                Осмотрена — вернуть в продажу
+                {item.inspectionId ? "Вернуть в продажу 1 шт. после осмотра" : "Осмотрена — вернуть в продажу"}
               </Button>
             )}
-            {user?.role === "OWNER" && item.physical === "INSPECTION" && (
+            {user?.role === "OWNER" && (item.physical === "INSPECTION" || item.inspectionId) && (
               <Button
                 secondary
                 danger
@@ -1286,6 +1348,7 @@ function ItemEditor({ id }: { id: string }) {
                     mutation
                       .run<Item>(`/staff/items/${id}/write-off`, {
                         version: item.version,
+                        inspectionId: item.inspectionId,
                         reason,
                       })
                       .then((result) => {
@@ -1293,7 +1356,7 @@ function ItemEditor({ id }: { id: string }) {
                       });
                 }}
               >
-                Списать по результату проверки
+                {item.inspectionId ? "Списать 1 шт. после осмотра" : "Списать по результату проверки"}
               </Button>
             )}
           </div>
@@ -1333,6 +1396,8 @@ function ItemEditor({ id }: { id: string }) {
             </div>)}
           </div>}
           <h1>{form.title || "Название не заполнено"}</h1>
+          {selectedCategories.length > 0 && <p>{selectedCategories.slice(0, 2).map(id => categories.find(c => c.id === id)?.name).join(" · ")}</p>}
+          {quantity && !fieldErrors.quantity && <p>В наличии: {Number(quantity)} шт.</p>}
           {productSize(attributes) && <p>{productSize(attributes)}</p>}
           <strong>{!priceInput ? "Цена не указана" : money(priceMinor)}</strong>
           {form.description.trim() && <p className="pre-wrap">{form.description}</p>}
@@ -2199,7 +2264,7 @@ function Search() {
                     <strong>{item.title}</strong>
                     <p>{item.sku}</p>
                     <p className="muted">
-                      {statusNames[item.physical] || item.physical}
+                      {item.quantity == null ? statusNames[item.physical] || item.physical : `В наличии: ${item.quantity} шт.`}
                     </p>
                   </div>
                   <Icon name="next" />

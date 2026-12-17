@@ -380,6 +380,7 @@ type Product = {
   title: string;
   sku: string;
   category: string;
+  categories?: string[];
   priceMinor: number;
   attributes?: Record<string, unknown>;
   measurements?: Record<string, number>;
@@ -406,12 +407,12 @@ export function matchesSearch(item: Product, q: Criteria) {
         return norm([item.title, item.sku, a.brand, productColor(a.color)].join(" ")).includes(v);
       if (key === "minPrice") return item.priceMinor >= Math.round(Number(v.replace(",", ".")) * 100);
       if (key === "maxPrice") return item.priceMinor <= Math.round(Number(v.replace(",", ".")) * 100);
-      if (key === "category") return item.category === value;
+      if (key === "category") return item.category === value || !!item.categories?.includes(value);
       if (key === "audience")
         return (
           norm(a.audience) === v ||
           (norm(a.audience) === "унисекс" && ["женское", "мужское"].includes(v)) ||
-          (v === "детское" && item.category === "children" && !a.audience)
+          (v === "детское" && (item.category === "children" || item.categories?.includes("children")) && !a.audience)
         );
       if (key === "color")
         return (

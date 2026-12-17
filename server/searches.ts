@@ -101,7 +101,7 @@ export async function changeSearch(c: PoolClient, user: string, change: Change, 
 }
 
 export const productColumns =
-  "i.id,i.sku,i.title,i.category,i.price_minor,i.publication,i.physical,i.version,i.has_defect,i.defect_description,i.attributes,i.measurements";
+  "i.id,i.sku,i.title,i.category,i.categories,i.quantity,i.remaining,i.price_minor,i.publication,i.physical,i.version,i.has_defect,i.defect_description,i.attributes,i.measurements";
 export function matchesRow(row: any, q: Criteria) {
   return matchesSearch({ ...row, priceMinor: row.price_minor }, q);
 }
@@ -123,7 +123,7 @@ export async function currentMatches(
   };
   if (ids?.length === 0) return [];
   if (ids) add("i.id=ANY(", ids, "::uuid[])");
-  if (q.category) add("i.category=ANY(", q.category, "::text[])");
+  if (q.category) add("i.categories && ", q.category, "::text[]");
   if (q.minPrice?.length === 1 && Number.isFinite(Number(q.minPrice[0])))
     add("i.price_minor>=", Math.round(Number(q.minPrice[0]) * 100));
   if (q.maxPrice?.length === 1 && Number.isFinite(Number(q.maxPrice[0])))

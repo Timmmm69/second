@@ -59,10 +59,9 @@ export async function buildApp({ staticFiles = true } = {}) {
   await app.register(rateLimit, {
     max: 120,
     timeWindow: "1 minute",
-    errorResponseBuilder: () => ({
-      code: "RATE_LIMIT",
-      message: "Слишком много запросов. Повторите через минуту",
-    }),
+    errorResponseBuilder: (_req, context) => new AppError(
+      context.statusCode, "RATE_LIMIT", "Слишком много запросов. Повторите через минуту",
+    ),
   });
   await app.register(multipart, {
     limits: { files: 1, fields: 4, fileSize: 15 * 1024 * 1024 },

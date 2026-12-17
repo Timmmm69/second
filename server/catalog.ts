@@ -20,6 +20,8 @@ const itemInput = z
     title: z.string().trim().min(1).max(180),
     description: z.string().trim().max(4000).optional(),
     category: z.string().min(1).max(100),
+    categories: z.array(z.string().trim().min(1).max(100)).max(40).optional(),
+    quantity: z.number().int().min(0).max(1000000).nullable().optional(),
     priceMinor: z.number().int().min(0).max(100000000),
     attributes: z
       .record(
@@ -48,6 +50,15 @@ export const draftInput = itemInput.extend({
   priceMinor: z.number().int().min(0).max(100000000).nullable().optional(),
 });
 const nullableText = (value: string | null | undefined) => value?.trim() || null;
+async function itemCategories(c: PoolClient, input: z.infer<typeof draftInput>, old?: { category: string; extra_categories: string[] }) {
+  const primary = input.category === undefined ? old?.category : nullableText(input.category);
+  const selected = input.categories ?? (primary
+    ? [primary, ...(primary === old?.category ? old.extra_categories : [])] : []);
+  assert((selected[0] ?? null) === (primary ?? null) && new Set(selected).size === selected.length,
+    422, "CATEGORIES", "Проверьте порядок категорий и уберите повторы");
+  for (const category of selected) await assertActiveCategory(c, category);
+  return selected.slice(1);
+}
 function defectDescription(hasDefect: boolean, description: string) {
   if (hasDefect && !description.trim())
     throw new AppError(422, "DEFECT_DESCRIPTION", "Укажите описание дефекта", { defectDescription: "Опишите конкретный дефект" });
@@ -67,7 +78,7 @@ function normalizeColor(attributes: NonNullable<z.infer<typeof itemInput>["attri
 export async function mapItem(row: any, staff = false) {
   return (await mapItems([row], staff))[0];
 }
-async function mapItems(rows: any[], staff = false) {
+async function mapItems(rows: any[], staff = false, coversOnly = false) {
   if (!rows.length) return [];
   const drafts = staff ? rows.filter(row => row.publication === "DRAFT").map(row => row.id) : [];
   const sources = new Map<string, { url?: string; incomplete: boolean }>();
@@ -86,7 +97,8 @@ async function mapItems(rows: any[], staff = false) {
   }
   const assets = (
     await pool.query(
-      "SELECT item_id,id,width,height,variants,role,position,frame FROM media_assets WHERE item_id=ANY($1::uuid[]) AND state='READY' ORDER BY item_id,position,created_at,id",
+      `SELECT ${coversOnly ? "DISTINCT ON (item_id)" : ""} item_id,id,width,height,variants,role,position,frame
+       FROM media_assets WHERE item_id=ANY($1::uuid[]) AND state='READY' ORDER BY item_id,position,created_at,id`,
       [rows.map((row) => row.id)],
     )
   ).rows;
@@ -102,12 +114,18 @@ async function mapItems(rows: any[], staff = false) {
   }));
 }
 function itemWithMedia(row: any, assets: any[], staff: boolean) {
+  const categories: string[] = row.categories ?? (row.category ? [row.category, ...(row.extra_categories ?? [])] : []);
+  const remaining = row.remaining ?? row.quantity ?? 1;
+  const available = row.physical === "AVAILABLE" && !row.blocked && remaining > 0;
   return {
     id: row.id,
     sku: row.sku,
     title: row.title ?? "",
     ...(row.description !== undefined ? { description: row.description } : {}),
     category: row.category ?? "",
+    categories: staff ? categories : categories.slice(0, 2),
+    ...(row.quantity != null ? { quantity: remaining } : {}),
+    ...(staff && row.inspection_id ? { inspectionId: row.inspection_id } : {}),
     priceMinor: row.price_minor ?? 0,
     ...(row.price_minor === null ? { priceMissing: true } : {}),
     publication: row.publication,
@@ -122,18 +140,23 @@ function itemWithMedia(row: any, assets: any[], staff: boolean) {
       frame: m.frame ?? undefined,
       url: m.variants["480"] ?? m.variants["240"],
     })),
-    temporarilyBusy: temporary({ ...row, available: row.physical === "AVAILABLE" && !row.claimed }) || undefined,
-    available:
-      row.publication === "PUBLISHED" &&
-      row.physical === "AVAILABLE" &&
-      !row.claimed,
+    temporarilyBusy: temporary({ ...row, available }) || undefined,
+    available: row.publication === "PUBLISHED" && available,
     ...(staff ? { storageLocation: row.storage_location } : {}),
   };
 }
+const staffStock = `SELECT i.*, (
+  SELECT u.id FROM stock_units u WHERE u.item_id=i.id AND u.physical='INSPECTION'
+    AND NOT EXISTS (SELECT FROM inventory_claim c WHERE c.item_id=i.id AND c.owner_id=u.operation_id)
+    AND NOT EXISTS (SELECT FROM return_cases rc JOIN return_lines rl ON rl.return_id=rc.id
+      JOIN order_lines ol ON ol.id=rl.order_line_id WHERE rc.order_id=u.operation_id AND ol.item_id=i.id
+      AND rc.status NOT IN ('CLOSED','REJECTED'))
+    ORDER BY u.id LIMIT 1
+  ) AS inspection_id FROM item_stock i`;
 export async function readItems(itemIds: string[], staff = false) {
   if (!itemIds.length) return [];
   const { rows } = await pool.query(
-    `SELECT i.*, (EXISTS(SELECT 1 FROM inventory_claim c WHERE c.item_id=i.id AND (c.owner_type<>'CHECKOUT' OR c.expires_at>clock_timestamp())) OR EXISTS(SELECT 1 FROM operation_issues oi WHERE oi.item_id=i.id AND oi.state='OPEN' AND oi.kind IN ('NOT_FOUND','QUALITY','QUALITY_CHECK','INSPECTION','RETURN_INSPECTION'))) AS claimed FROM items i WHERE i.id=ANY($1::uuid[])`,
+    (staff ? staffStock : "SELECT i.* FROM item_stock i") + " WHERE i.id=ANY($1::uuid[])",
     [itemIds],
   );
   const items = await mapItems(rows, staff);
@@ -161,15 +184,16 @@ const catalogSize = `CASE
   END`;
 
 export async function createDraft(c: PoolClient, actorId: string, b: z.infer<typeof draftInput>) {
-  if (b.category) await assertActiveCategory(c, b.category);
+  const extra = await itemCategories(c, b);
   const row = (await c.query(
-    "INSERT INTO items(sku,title,description,category,price_minor,attributes,measurements,storage_location,has_defect,defect_description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
+    "INSERT INTO items(sku,title,description,category,price_minor,attributes,measurements,storage_location,has_defect,defect_description,extra_categories,quantity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *",
     [
       b.sku ?? "V-" + crypto.randomUUID().slice(0, 8).toUpperCase(),
       nullableText(b.title), b.description ?? "", nullableText(b.category),
       b.priceMinor ?? null, normalizeColor(b.attributes ?? {}), b.measurements ?? {},
       b.storageLocation ?? "", b.hasDefect ?? false,
       b.hasDefect ? (b.defectDescription ?? "").trim() : "",
+      extra, b.quantity ?? null,
     ],
   )).rows[0];
   await audit(c, actorId, "ITEM_DRAFT_CREATE", "ITEM", row.id, {});
@@ -399,13 +423,19 @@ export async function registerCatalog(app: FastifyInstance) {
   });
   app.get("/staff/items", async (req) => {
     const q = z
-      .object({ q: z.string().optional(), state: z.string().optional() })
+      .object({ q: z.string().optional(), state: z.string().optional(), covers: z.literal("1").optional(),
+        offset: z.coerce.number().int().min(0).max(1000000).default(0) })
       .parse(req.query);
     const { rows } = await pool.query(
-      "SELECT i.*,EXISTS(SELECT 1 FROM inventory_claim c WHERE c.item_id=i.id) claimed FROM items i WHERE ($1='' OR i.title ILIKE $1 OR i.sku ILIKE $1) AND ($2='' OR i.publication=$2 OR i.physical=$2) ORDER BY i.created_at DESC LIMIT 300",
-      [q.q ? "%" + q.q + "%" : "", q.state ?? ""],
+      `SELECT * FROM (${staffStock}) i WHERE ($1='' OR i.title ILIKE $1 OR i.sku ILIKE $1)
+        AND ($2='' OR i.publication=$2 OR (i.physical=$2 AND ($2<>'AVAILABLE' OR i.remaining>0))
+          OR ($2='INSPECTION' AND i.inspection_id IS NOT NULL)
+          OR ($2='SOLD' AND i.quantity=0 AND EXISTS (SELECT FROM stock_units u WHERE u.item_id=i.id AND u.physical='SOLD')))
+        ORDER BY i.created_at DESC,i.id LIMIT 301 OFFSET $3`,
+      [q.q ? "%" + q.q + "%" : "", q.state ?? "", q.offset],
     );
-    return { items: await mapItems(rows, true) };
+    return { items: await mapItems(rows.slice(0, 300), true, !!q.covers),
+      nextOffset: rows.length > 300 ? q.offset + 300 : undefined };
   });
   app.get("/staff/items/:id", async (req) => {
     const { id } = uuidParam.parse(req.params),
@@ -432,10 +462,10 @@ export async function registerCatalog(app: FastifyInstance) {
           const sku = "V-" + crypto.randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase();
           const copy = (await c.query(
             `INSERT INTO items(
-                sku,title,description,category,price_minor,attributes,measurements,
+                sku,title,description,category,extra_categories,price_minor,attributes,measurements,
                 storage_location,has_defect,defect_description
               )
-              SELECT $2,title,description,category,price_minor,attributes,measurements,
+              SELECT $2,title,description,category,extra_categories,price_minor,attributes,measurements,
                      storage_location,has_defect,defect_description
                 FROM items WHERE id=$1 RETURNING *`,
             [id, sku],
@@ -501,9 +531,9 @@ export async function registerCatalog(app: FastifyInstance) {
       "items.create",
       b,
       async (c) => {
-        await assertActiveCategory(c, b.category);
+        const extra = await itemCategories(c, b);
         const { rows } = await c.query(
-          "INSERT INTO items(sku,title,description,category,price_minor,attributes,measurements,storage_location,has_defect,defect_description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
+          "INSERT INTO items(sku,title,description,category,price_minor,attributes,measurements,storage_location,has_defect,defect_description,extra_categories,quantity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *",
           [
             b.sku ?? "V-" + crypto.randomUUID().slice(0, 8).toUpperCase(),
             b.title,
@@ -515,6 +545,7 @@ export async function registerCatalog(app: FastifyInstance) {
             b.storageLocation ?? "",
             b.hasDefect ?? false,
             defectDescription(b.hasDefect ?? false, b.defectDescription ?? ""),
+            extra, b.quantity ?? null,
           ],
         );
         await audit(c, req.actor.id, "ITEM_CREATE", "ITEM", rows[0].id, {});
@@ -533,7 +564,7 @@ export async function registerCatalog(app: FastifyInstance) {
       async (c) => {
         const [old] = await lockItems(c, [id]);
         if (old.publication !== "DRAFT") itemInput.parse(req.body);
-        if (b.category) await assertActiveCategory(c, b.category);
+        const extra = await itemCategories(c, b, old);
         assert(
           old && old.version === b.version,
           409,
@@ -550,11 +581,18 @@ export async function registerCatalog(app: FastifyInstance) {
           "CLAIMED",
           "Сначала согласуйте изменения действующего обращения",
         );
+        const quantity = b.quantity === undefined ? old.quantity : b.quantity;
+        if (quantity !== old.quantity) {
+          assert(["AVAILABLE", "INTAKE"].includes(old.physical), 409, "STOCK", "Сначала завершите осмотр вещи");
+          if (quantity === null) assert(!(await c.query(
+            "SELECT FROM stock_units WHERE item_id=$1 AND physical IN ('INSPECTION','SOLD') LIMIT 1", [id],
+          )).rowCount, 409, "STOCK", "Для товара с продажами или возвратами укажите остаток числом");
+        }
         const hasDefect = b.hasDefect ?? old.has_defect;
         const nextDescription = hasDefect ? (b.defectDescription ?? old.defect_description).trim() : "";
         const row = (
           await c.query(
-            "UPDATE items SET sku=$2,title=$3,description=$4,category=$5,price_minor=$6,attributes=$7,measurements=$8,storage_location=$9,has_defect=$10,defect_description=$11,version=version+1,updated_at=now() WHERE id=$1 RETURNING *",
+            "UPDATE items SET sku=$2,title=$3,description=$4,category=$5,price_minor=$6,attributes=$7,measurements=$8,storage_location=$9,has_defect=$10,defect_description=$11,extra_categories=$12,quantity=$13,version=version+1,updated_at=now() WHERE id=$1 RETURNING *",
             [
               id,
               b.sku ?? old.sku,
@@ -567,14 +605,16 @@ export async function registerCatalog(app: FastifyInstance) {
               b.storageLocation ?? old.storage_location,
               hasDefect,
               old.publication === "DRAFT" ? nextDescription : defectDescription(hasDefect, nextDescription),
+              extra, quantity,
             ],
           )
         ).rows[0];
         await audit(c, req.actor.id, "ITEM_EDIT", "ITEM", id, {
           previousVersion: old.version,
           version: row.version,
+          ...(old.quantity !== quantity ? { oldQuantity: old.quantity, quantity } : {}),
         });
-        return mapItem(row, true);
+        return mapItem(quantity === null ? row : (await c.query(staffStock + " WHERE i.id=$1", [id])).rows[0], true);
       },
     );
   });
@@ -586,6 +626,7 @@ export async function registerCatalog(app: FastifyInstance) {
             version: z.number().int(),
             checked: z.boolean().optional(),
             suitable: z.boolean().optional(),
+            inspectionId: z.uuid().optional(),
             reason: z.string().max(1000).optional(),
           })
           .parse(req.body);
@@ -602,6 +643,21 @@ export async function registerCatalog(app: FastifyInstance) {
             "VERSION",
             "Обновите карточку",
           );
+          if (item.quantity !== null && (command === "inspect" || command === "write-off") && item.physical !== "INTAKE") {
+            const current = (await c.query(staffStock + " WHERE i.id=$1", [id])).rows[0];
+            assert(b.inspectionId && current.inspection_id === b.inspectionId, 409, "INSPECTION", "Обновите список проверок");
+            if (command === "inspect") assert(b.suitable, 422, "INSPECTION", "Подтвердите осмотр");
+            else {
+              assert(req.actor.role === "OWNER", 403, "OWNER", "Списание выполняет владелец");
+              assert(b.reason, 422, "WRITE_OFF", "Укажите причину списания");
+            }
+            const unit = (await c.query("SELECT operation_id FROM stock_units WHERE id=$1", [b.inspectionId])).rows[0];
+            await setPhysical(c, [id], command === "inspect" ? "AVAILABLE" : "WRITTEN_OFF",
+              req.actor.id, b.reason, unit.operation_id);
+            await c.query("UPDATE operation_issues SET state='RESOLVED',resolved_at=now(),resolution=$2 WHERE entity_id=$1 AND state='OPEN'",
+              [b.inspectionId, b.reason ?? "Физически проверена"]);
+            return mapItem((await c.query(staffStock + " WHERE i.id=$1", [id])).rows[0], true);
+          }
           assert(
             !(
               await c.query("SELECT 1 FROM inventory_claim WHERE item_id=$1", [
@@ -628,7 +684,7 @@ export async function registerCatalog(app: FastifyInstance) {
               "PHYSICAL",
               "Сначала выполните допустимую приёмку вещи",
             );
-            await assertActiveCategory(c, item.category);
+            await itemCategories(c, {}, item);
             await setPhysical(
               c,
               [id],
@@ -714,7 +770,7 @@ export async function registerCatalog(app: FastifyInstance) {
             { reason: b.reason ?? "" },
           );
           return mapItem(
-            (await c.query("SELECT * FROM items WHERE id=$1", [id])).rows[0],
+            (await c.query(staffStock + " WHERE i.id=$1", [id])).rows[0],
             true,
           );
         },

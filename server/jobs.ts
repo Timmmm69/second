@@ -77,6 +77,7 @@ async function expireLeases(c: PoolClient) {
       c,
       claims.map((cl) => cl.item_id),
       "Короткое удержание истекло",
+      lease.id,
     );
     await c.query("UPDATE leases SET state='EXPIRED' WHERE id=$1", [lease.id]);
   }

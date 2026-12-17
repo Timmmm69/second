@@ -582,6 +582,28 @@ test("opening a scrolled catalog item paints its first photo at the top", async 
 });
 
 
+test("250 products keep only nearby photos mounted and return to the last item", async ({ page, mobile }) => {
+  const original = mobile.items[0];
+  const items = Array.from({ length: 250 }, (_, i) => ({
+    ...original, id: i === 249 ? original.id : "long-list-" + i, title: "Вещь " + (i + 1),
+  }));
+  await page.route(/\/api\/catalog(?:\?.*)?$/, route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.goto("/#/catalog");
+  const cards = page.locator(".product-card");
+  await expect(cards).toHaveCount(250);
+  for (const i of [10, 49, 110, 180, 249]) {
+    const target = cards.nth(i);
+    await target.scrollIntoViewIfNeeded();
+    await expect(target.locator("img")).toHaveCount(1);
+    await expect.poll(() => cards.locator("img").count()).toBeLessThan(30);
+  }
+  const last = cards.last().locator(".product-link");
+  await last.click();
+  await expect(page.locator(".gallery-cover")).toBeVisible();
+  await syntheticDrag(page.locator(".gallery-cover"), 0, 100);
+  await expect(last).toBeInViewport();
+});
+
 test("edge back requires a deliberate swipe and returns to the same catalog position", async ({ page, mobile, browserName }) => {
   const item = mobile.items[0];
   const items = [
@@ -614,7 +636,7 @@ test("edge back requires a deliberate swipe and returns to the same catalog posi
     [95, 0, "end", 120],
   ] as const) {
     await syntheticDrag(cover, dx, dy, mode, startX);
-    await expect(page).toHaveURL(itemUrl);
+    await expect(page, `drag ${mode}, ${dx}×${dy} from ${startX}`).toHaveURL(itemUrl);
   }
   // A rightward swipe away from the edge belongs to the photos, not navigation.
   await expect(counter).toHaveText("1 / 3");
@@ -877,8 +899,6 @@ test("item cover swipes change photos without opening the gallery", async ({ pag
   const cover = page.getByRole("button", { name: "Открыть фотогалерею", exact: true });
   const counter = cover.locator(".photo-counter");
   await expect(counter).toHaveText("1 / 3");
-  await syntheticDrag(cover, 90, 3);
-  await expect(counter).toHaveText("1 / 3");
   const horizontal = await syntheticDrag(cover, -90, 3);
   expect(horizontal.firstPrevented).toBe(true);
   expect(horizontal.lastPrevented).toBe(true);
@@ -898,6 +918,26 @@ test("item cover swipes change photos without opening the gallery", async ({ pag
   await expect(counter).toHaveText("2 / 3");
   await cover.tap();
   await expect(page.locator(".sheet-header h2")).toHaveText("Фото 2 из 3");
+});
+
+test("a pull at the top or a right swipe on the first photo dismisses the item", async ({ page, browserName }) => {
+  const cover = page.locator(".gallery-cover");
+  for (const [dx, dy] of [[4, 85], [85, 4]]) {
+    await page.goto(`/#/items/${sampleId}`);
+    await expect(cover).toBeVisible();
+    await page.evaluate(() => window.scrollTo({ top: 160, behavior: "instant" }));
+    await syntheticDrag(cover, 0, 90);
+    await expect(page).toHaveURL(new RegExp("#/items/" + sampleId + "$"));
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    await layoutFrames(page);
+    if (browserName === "chromium") {
+      const client = await page.context().newCDPSession(page);
+      await touchDrag(page, client, { x: 150, y: 180 }, { x: 150 + dx, y: 180 + dy });
+      await client.detach();
+    } else await syntheticDrag(cover, dx, dy);
+    await expect(page, `dismiss ${dx}×${dy}`).toHaveURL(/#\/catalog$/);
+    await expect(page.locator(".product-card").first()).toBeVisible();
+  }
 });
 
 test("gesture arbitration rejects vertical, cancelled and multi-touch gallery drags and respects zoom", async ({ page }, info) => {

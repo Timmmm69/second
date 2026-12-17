@@ -53,7 +53,7 @@ export async function registerCategories(app: FastifyInstance) {
       assert(old,404,"CATEGORY","Категория не найдена");
       assert(old.version===b.version,409,"VERSION","Категория изменена. Обновите список");
       if (b.archived) assert(
-        !(await c.query("SELECT 1 FROM items WHERE category=$1 LIMIT 1",[id])).rowCount,
+        !(await c.query("SELECT 1 FROM items WHERE category=$1 OR $1=ANY(extra_categories) LIMIT 1",[id])).rowCount,
         409,"CATEGORY_IN_USE","Сначала перенесите вещи из этой категории в другую. История обращений сохраняется",
       );
       const row = (await c.query(

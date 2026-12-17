@@ -1,4 +1,5 @@
 import { orderSource } from "./shop-analytics.js";
+import { isDeepStrictEqual } from "node:util";
 import { unavailableMessage } from "../shared/packing.js";
 import { invalidateCheckout, recipientProfile, saveRecipientProfile } from "./checkout-data.js";
 import { orderingIssue, publicSettings } from "./public-settings.js";
@@ -140,8 +141,8 @@ async function releaseLines(
   const itemIds = lines.map((l) => l.item_id);
   if (!itemIds.length) return;
   await lockItems(c, itemIds);
-  await releaseClaims(c, itemIds, reason);
-  await setPhysical(c, itemIds, "INSPECTION", null, reason);
+  await releaseClaims(c, itemIds, reason, o.id);
+  await setPhysical(c, itemIds, "INSPECTION", null, reason, o.id);
   await outcomes(c, lines, outcome);
   if (createInspectionIssues) for (const l of lines)
     await issue(
@@ -608,8 +609,8 @@ async function leasedOrderLines(c: PoolClient, userId: string, leaseId: string) 
   );
   const claims = (
     await c.query(
-      "SELECT * FROM inventory_claim WHERE item_id=ANY($1::uuid[])",
-      [items.map((i) => i.id)],
+      "SELECT * FROM inventory_claim WHERE item_id=ANY($1::uuid[]) AND owner_id=$2",
+      [items.map((i) => i.id), lease.id],
     )
   ).rows;
   assert(
@@ -624,17 +625,15 @@ async function leasedOrderLines(c: PoolClient, userId: string, leaseId: string) 
     "LEASE_EXPIRED",
     "Удержание больше не действует",
   );
-  assert(
-    items.every(
-      (i) =>
-        i.version === ls.find((l) => l.item_id === i.id)?.item_version &&
-        i.physical === "AVAILABLE" &&
-        i.publication === "PUBLISHED",
-    ),
-    409,
-    "ITEM_CHANGED",
-    "Описание вещи изменилось. Перепроверьте состав",
-  );
+  for (const item of items) {
+    const line = ls.find(l => l.item_id === item.id)!;
+    // A sale or return of another unit changes the version. Honour the hold
+    // only if the buyer's complete snapshot (including price) is unchanged.
+    const unchanged = item.version === line.item_version || (item.quantity !== null &&
+      isDeepStrictEqual(await itemSnapshot(c, item), { ...line.snapshot, version: item.version }));
+    assert(unchanged && item.physical === "AVAILABLE" && item.publication === "PUBLISHED",
+      409, "ITEM_CHANGED", "Описание вещи изменилось. Перепроверьте состав");
+  }
   return ls;
 }
 export async function expireOrder(c: PoolClient, o: OrderRow, at?: Date) {
@@ -817,6 +816,7 @@ async function proposeChange(
     "INSPECTION",
     actorId,
     "Недостача или изменение состава",
+    o.id,
   );
   for (const l of missing)
     await issue(
@@ -904,32 +904,42 @@ async function shipmentOrder(c: PoolClient, id: string, actor: Actor) {
 async function assertShipmentStock(c: PoolClient, o: OrderRow, lines: any[], physical: string[]) {
   assert(lines.length > 0, 409, "SHIPMENT_STOCK", "В посылке нет вещей для этой операции");
   const itemIds = lines.map(l => l.item_id);
-  const items = await lockItems(c, itemIds);
+  await lockItems(c, itemIds);
   const claims = await c.query(
-    "SELECT item_id FROM inventory_claim WHERE item_id=ANY($1::uuid[]) AND owner_type='RESERVATION' AND owner_id=$2",
-    [itemIds, o.id],
+    `SELECT c.item_id FROM inventory_claim c JOIN items i ON i.id=c.item_id
+       LEFT JOIN stock_units u ON u.item_id=i.id AND u.operation_id=c.owner_id
+       WHERE c.item_id=ANY($1::uuid[]) AND c.owner_type='RESERVATION' AND c.owner_id=$2
+         AND coalesce(u.physical,i.physical)=ANY($3::text[])`,
+    [itemIds, o.id, physical],
   );
-  assert(claims.rowCount === itemIds.length && items.every(i => physical.includes(i.physical)),
+  assert(claims.rowCount === itemIds.length,
     409, "SHIPMENT_STOCK", "Состояние вещей изменилось. Обновите обращение и проверьте наличие");
 }
 async function restoreInspectedStock(c: PoolClient, o: OrderRow, lines: any[], actorId: string) {
   const itemIds = lines.map(l => l.item_id);
   const items = await lockItems(c, itemIds);
+  const counted = items.filter(i => i.quantity !== null).map(i => i.id);
+  const inspected = await c.query(
+    "SELECT item_id FROM stock_units WHERE item_id=ANY($1::uuid[]) AND operation_id=$2 AND physical='INSPECTION'",
+    [counted, o.id],
+  );
   const blocked = await c.query(
-    `SELECT 1 FROM inventory_claim WHERE item_id=ANY($1::uuid[])
+    `SELECT 1 FROM inventory_claim WHERE item_id=ANY($1::uuid[]) AND (NOT item_id=ANY($3::uuid[]) OR owner_id=$2)
      UNION ALL
      SELECT 1 FROM return_lines rl JOIN return_cases rc ON rc.id=rl.return_id
        JOIN order_lines ol ON ol.id=rl.order_line_id
-       WHERE ol.item_id=ANY($1::uuid[]) AND rc.status NOT IN ('CLOSED','REJECTED')
+       WHERE ol.item_id=ANY($1::uuid[]) AND (NOT ol.item_id=ANY($3::uuid[]) OR ol.order_id=$2)
+         AND rc.status NOT IN ('CLOSED','REJECTED')
      UNION ALL
      SELECT 1 FROM operation_issues WHERE item_id=ANY($1::uuid[]) AND state='OPEN'
+       AND (NOT item_id=ANY($3::uuid[]) OR order_id=$2 OR entity_id=item_id)
        AND kind IN ('NOT_FOUND','QUALITY','QUALITY_CHECK','INSPECTION','RETURN_INSPECTION')
        AND (order_id IS DISTINCT FROM $2 OR kind NOT IN ('INSPECTION','RETURN_INSPECTION'))
-     LIMIT 1`, [itemIds, o.id],
+     LIMIT 1`, [itemIds, o.id, counted],
   );
-  assert(!blocked.rowCount && items.every(i => i.physical === "INSPECTION"),
+  assert(!blocked.rowCount && inspected.rowCount === counted.length && items.every(i => i.quantity !== null || i.physical === "INSPECTION"),
     409, "RESTOCK_BLOCKED", "У вещей есть другая блокировка. Сохраните возврат без возврата в продажу и разберите проблемы");
-  await setPhysical(c, itemIds, "AVAILABLE", actorId, "Физически осмотрены и возвращены в зал");
+  await setPhysical(c, itemIds, "AVAILABLE", actorId, "Физически осмотрены и возвращены в зал", o.id);
   await c.query(
     "UPDATE operation_issues SET state='RESOLVED',resolved_at=now(),resolution='Физически проверены и возвращены в зал' WHERE order_id=$1 AND item_id=ANY($2::uuid[]) AND kind IN ('INSPECTION','RETURN_INSPECTION') AND state='OPEN'",
     [o.id, itemIds],
@@ -996,6 +1006,7 @@ export async function registerOrders(app: FastifyInstance) {
         c,
         own.map((l) => l.item_id),
         "Покупатель вернулся к выбору",
+        lease.id,
       );
       await c.query(
         "UPDATE leases SET state='RELEASED' WHERE id=$1 AND state='ACTIVE'",
@@ -1321,7 +1332,7 @@ export async function registerOrders(app: FastifyInstance) {
         "UPDATE order_lines SET checked=(item_id=ANY($2::uuid[])) WHERE order_id=$1 AND outcome='RESERVED'",
         [o.id, body.foundItemIds],
       );
-      await setPhysical(c, body.foundItemIds, "PICKED", employee.id, "Отложено для покупателя");
+      await setPhysical(c, body.foundItemIds, "PICKED", employee.id, "Отложено для покупателя", o.id);
       await audit(c, employee.id, "orders.pack", "order", o.id, { foundItemIds: body.foundItemIds });
       if (found.length === lines.length) {
         await markReady(c, o, employee.id);
@@ -1375,6 +1386,7 @@ export async function registerOrders(app: FastifyInstance) {
         "PICKED",
         actor(r).id,
         "Физически проверена и убрана в зону броней",
+        o.id,
       );
       await bump(c, o);
       await audit(c, actor(r).id, "orders.verify", "order", o.id, {
@@ -1603,6 +1615,7 @@ export async function registerOrders(app: FastifyInstance) {
           "HANDOVER_PROCESSING",
           actor(r).id,
           "Начата физическая выдача",
+          o.id,
         );
         await bump(c, o, "HANDOVER");
         await audit(c, actor(r).id, "handover.start", "order", o.id);
@@ -1659,6 +1672,7 @@ export async function registerOrders(app: FastifyInstance) {
         c,
         lines.map((l) => l.item_id),
         "Выдача завершена",
+        h.id,
       );
       await setPhysical(
         c,
@@ -1666,6 +1680,7 @@ export async function registerOrders(app: FastifyInstance) {
         "SOLD",
         actor(r).id,
         "Выдано покупателю",
+        o.id,
       );
       await outcomes(c, accepted, "HANDED_OVER");
       await releaseLines(c, o, refused, "Отказ при примерке");
@@ -1710,6 +1725,7 @@ export async function registerOrders(app: FastifyInstance) {
         "COUNTER_PROCESSING",
         actor(r).id,
         "Закреплено у кассы до передачи",
+        op,
       );
       await audit(c, actor(r).id, "counter.start", "availability", op, {
         itemIds: body.itemIds,
@@ -1750,7 +1766,7 @@ export async function registerOrders(app: FastifyInstance) {
         "CLAIM_LOST",
         "Нужна проверка фактического наличия",
       );
-      await releaseClaims(c, op.item_ids, "Операция у кассы завершена");
+      await releaseClaims(c, op.item_ids, "Операция у кассы завершена", op.id);
       await setPhysical(
         c,
         op.item_ids,
@@ -1759,6 +1775,7 @@ export async function registerOrders(app: FastifyInstance) {
         body.sold
           ? "Продано в торговом зале"
           : "Продажа отменена: вернуть после осмотра",
+        op.id,
       );
       await c.query(
         `UPDATE availability_operations SET state=$2,completed_at=now(),
@@ -1776,6 +1793,7 @@ export async function registerOrders(app: FastifyInstance) {
             "Проверьте вещь после отмены у кассы",
             null,
             i,
+            op.id,
           );
       await audit(c, actor(r).id, "counter.complete", "availability", op.id, {
         sold: body.sold,
@@ -1849,6 +1867,7 @@ export async function registerOrders(app: FastifyInstance) {
         "PACKED",
         actor(r).id,
         "Посылка оформлена, ещё не сдана",
+        o.id,
       );
       await bump(c, o, "DISPATCH_READY");
       await event(
@@ -1903,6 +1922,7 @@ export async function registerOrders(app: FastifyInstance) {
         "WITH_CARRIER",
         actor(r).id,
         "Подтверждена фактическая приёмка почтой",
+        o.id,
       );
       await bump(c, o, "IN_FULFILLMENT");
       await setReservation(c, o, "FULFILLED");
@@ -1960,7 +1980,7 @@ export async function registerOrders(app: FastifyInstance) {
         [o.id, s.id],
       );
       if (body.mode === "undo") {
-        await setPhysical(c, lines.map(l => l.item_id), "PACKED", actor(r).id, body.source);
+        await setPhysical(c, lines.map(l => l.item_id), "PACKED", actor(r).id, body.source, o.id);
         await bump(c, o, "DISPATCH_READY");
         await setReservation(c, o, "ACTIVE");
         await event(c, o, "SHIPMENT_CORRECTED", "Уточнение: посылка оформлена, но ещё не передана почте", { shipmentId: s.id });
@@ -2012,6 +2032,7 @@ export async function registerOrders(app: FastifyInstance) {
         "PICKED",
         actor(r).id,
         "Отмена почтовой заявки до сдачи подтверждена",
+        o.id,
       );
       await bump(c, o, "PREPARING");
       await audit(c, actor(r).id, "shipment.cancel", "shipment", s.id);
@@ -2147,6 +2168,7 @@ export async function registerOrders(app: FastifyInstance) {
           c,
           delivered.map((l) => l.item_id),
           "Вручено почтой",
+          o.id,
         );
         await setPhysical(
           c,
@@ -2154,6 +2176,7 @@ export async function registerOrders(app: FastifyInstance) {
           "SOLD",
           actor(r).id,
           "Подтверждено вручение почтой",
+          o.id,
         );
         await outcomes(c, delivered, "HANDED_OVER");
         await c.query(
@@ -2168,6 +2191,7 @@ export async function registerOrders(app: FastifyInstance) {
             "RETURN_IN_TRANSIT",
             actor(r).id,
             "Частичный отказ на почте",
+            o.id,
           );
           await outcomes(c, returning, "RETURNING");
           await c.query(
@@ -2195,6 +2219,7 @@ export async function registerOrders(app: FastifyInstance) {
           "RETURN_IN_TRANSIT",
           actor(r).id,
           "Перевозчик начал возврат",
+          o.id,
         );
         await outcomes(c, lines, "RETURNING");
         await bump(c, o, "RETURNING");
@@ -2432,6 +2457,7 @@ export async function registerOrders(app: FastifyInstance) {
         c,
         lines.map((l) => l.item_id),
         "Принят возврат покупателя",
+        o.id,
       );
       await setPhysical(
         c,
@@ -2439,6 +2465,7 @@ export async function registerOrders(app: FastifyInstance) {
         "INSPECTION",
         actor(r).id,
         "Вещь физически принята на осмотр",
+        o.id,
       );
       await outcomes(c, lines, "RETURNED");
       for (const l of lines)
@@ -2521,8 +2548,8 @@ export async function registerOrders(app: FastifyInstance) {
         [ret.id, body.suitable ? "SUITABLE" : "NOT_SUITABLE"],
       );
       await c.query(
-        "UPDATE operation_issues SET state='RESOLVED',resolution='Решение владельца зафиксировано',resolved_at=now() WHERE item_id=ANY($1::uuid[]) AND kind='RETURN_INSPECTION' AND state='OPEN'",
-        [lines.map((l) => l.item_id)],
+        "UPDATE operation_issues SET state='RESOLVED',resolution='Решение владельца зафиксировано',resolved_at=now() WHERE item_id=ANY($1::uuid[]) AND order_id=$2 AND kind='RETURN_INSPECTION' AND state='OPEN'",
+        [lines.map((l) => l.item_id), o.id],
       );
       if (!body.suitable) {
         await setPhysical(
@@ -2531,9 +2558,10 @@ export async function registerOrders(app: FastifyInstance) {
           "WRITTEN_OFF",
           actor(r).id,
           "По осмотру вещь непригодна к повторной продаже",
+          o.id,
         );
         await c.query(
-          "UPDATE items SET publication='HIDDEN' WHERE id=ANY($1::uuid[])",
+          "UPDATE items SET publication='HIDDEN' WHERE id=ANY($1::uuid[]) AND quantity IS NULL",
           [lines.map((l) => l.item_id)],
         );
       } else if (body.restoreToSale) {

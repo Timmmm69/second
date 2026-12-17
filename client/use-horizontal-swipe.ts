@@ -56,7 +56,7 @@ export function useHorizontalSwipe<T extends HTMLElement>({ enabled, onSwipe }: 
         const dy = Math.abs(point.clientY - gesture.y);
         if (Math.max(dx, dy) < 8) return;
         // Ambiguous diagonal gestures belong to vertical page scrolling.
-        gesture.axis = dx > dy * 1.15 ? "horizontal" : "vertical";
+        gesture.axis = dx > dy * 1.25 ? "horizontal" : "vertical";
       }
       if (gesture.axis === "horizontal") {
         if (event.cancelable) event.preventDefault();

@@ -36,6 +36,7 @@ export interface Product {
   photo: string | null;
   price: number;
   available: boolean;
+  quantity?: number | null;
   published: string | null;
   requests: number;
   views: number;

@@ -361,6 +361,19 @@ test("T25/T35 upload signature decode, EXIF stripped variants, retry dedup and p
     assert.equal(hit.statusCode, 304, hit.body);
     assert.equal(hit.rawPayload.length, 0);
   }
+  // Browsing many public photos must leave the same client's API access intact.
+  const remoteAddress = "198.51.100.42";
+  for (let i = 0; i < 250; i++) {
+    const photo = await app.inject({
+      url: photoPath(480), remoteAddress,
+      headers: { "if-none-match": oldEtags.get(480)! },
+    });
+    assert.equal(photo.statusCode, 304, `public photo request ${i + 1}: ${photo.body}`);
+  }
+  for (const url of ["/api/auth/me", "/api/catalog"]) {
+    const response = await app.inject({ url, remoteAddress });
+    assert.equal(response.statusCode, 200, `${url} after photo requests: ${response.body}`);
+  }
   assert.equal((await rotate()).statusCode, 200, "second rotation after publication");
   for (const width of [240, 480, 960, 1600]) {
     const updated = await app.inject({

@@ -17,7 +17,7 @@ import { AppContext } from "./context";
 import { tapFeedback, tg } from "./telegram";
 import { useItemBackSwipe } from "./use-item-back-swipe";
 import { hashRoute, resolveLaunch } from "../shared/telegram-launch.js";
-import { createAuthBootstrap } from "./auth-bootstrap";
+import { createAuthBootstrap, retryableLogin } from "./auth-bootstrap";
 import { createReferenceCache } from "./reference-data";
 import { Button, ErrorBox, Icon, Loading, Sheet } from "./ui";
 import type { Category, Item, Settings, User, Role } from "./types";
@@ -90,6 +90,7 @@ function App() {
     [authLoading, setAuthLoading] = useState(true),
     [authenticatedInit, setAuthenticatedInit] = useState<string | undefined>(undefined),
     [authError, setAuthError] = useState<unknown>(null),
+    [authAttempt, setAuthAttempt] = useState(0),
     [settings, setSettings] = useState<Settings | null>(null),
     [categoryData, setCategoryData] = useState<{ key: string; categories: Category[] } | null>(null),
     [selectionIds, setSelectionIds] = useState<string[]>(() =>
@@ -104,10 +105,17 @@ function App() {
   const launchConsumed = useRef(Boolean(history.state?.launchConsumed));
   const go = useCallback((to: string) => {
     navigated.current = true;
-    const fromCatalog = hashRoute(location.hash) === "/catalog";
+    const current = hashRoute(location.hash);
+    const fromCatalog = current === "/catalog";
     if (fromCatalog) saveLocal("catalogScroll", window.scrollY);
     if (to !== location.hash.slice(1)) {
-      if (fromCatalog && to.startsWith("/items/")) {
+      if (current === "/staff/items" && history.state?.staffList && to === "/staff/items/" + history.state.staffList.id) {
+        history.pushState({ ...history.state, staffItemFromList: to }, "", "#" + to);
+        setPath(to);
+        window.scrollTo({ top: 0, behavior: "instant" });
+      } else if (to === "/staff/items" && history.state?.staffItemFromList === current) {
+        history.back();
+      } else if (fromCatalog && to.startsWith("/items/")) {
         // Mark this specific entry so back never leaves the shop on a deep link.
         history.pushState({ ...history.state, itemOpenedFromCatalog: to }, "", "#" + to);
         setPath(to);
@@ -117,14 +125,20 @@ function App() {
     }
     setMenu(false);
   }, []);
-  const backToCatalog = useCallback(() => {
+  const closeItem = useCallback(() => {
     const current = hashRoute(location.hash);
+    if (current.startsWith("/staff/items/")) {
+      tapFeedback("light");
+      if (history.length > 1) history.back();
+      else location.replace("#/staff/items");
+      return;
+    }
     if (!current.startsWith("/items/")) return;
     tapFeedback("light");
     if (history.state?.itemOpenedFromCatalog === current) history.back();
     else location.replace("#/catalog");
   }, []);
-  const itemSwipeRef = useItemBackSwipe(path.startsWith("/items/") && !menu, backToCatalog);
+  const itemSwipeRef = useItemBackSwipe((path.startsWith("/items/") || path.startsWith("/staff/items/")) && !menu, closeItem);
   useEffect(() => {
     const script = document.getElementById("telegram-sdk");
     const ready = () => {
@@ -186,7 +200,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, [initData]);
+  }, [initData, authAttempt]);
   const staff = path.startsWith("/staff") || path.startsWith("/owner");
   const [consent, setConsent] = useState(usageConsent);
   // A late Telegram SDK can follow an anonymous /auth/me response in the same tab.
@@ -844,7 +858,10 @@ function App() {
               </div>
             </section>
           )}
-          <ErrorBox error={authError} />
+          <ErrorBox error={authError} retry={!authLoading && retryableLogin(authError) ? () => {
+            setAuthAttempt(attempt => attempt + 1);
+            if (!settings) void refreshSettings().catch(setAuthError);
+          } : undefined} />
         </Sheet>
       )}
     </AppContext.Provider>

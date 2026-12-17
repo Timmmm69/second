@@ -371,7 +371,9 @@ export async function registerMedia(app: FastifyInstance) {
   });
 }
 export async function serveMedia(app: FastifyInstance) {
-  app.get("/media/:id/:width", async (req, reply) => {
+  // A single scroll can request hundreds of variants. Keep that traffic out
+  // of the API budget, including conditional GETs from a warm cache.
+  app.get("/media/:id/:width", { config: { rateLimit: { max: 1800, timeWindow: "1 minute" } } }, async (req, reply) => {
     const { id, width } = z
       .object({ id: z.uuid(), width: z.enum(["240", "480", "960", "1600", "480.jpg"]) })
       .parse(req.params);

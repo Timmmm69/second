@@ -14,6 +14,7 @@ async function editorFixture(page: Page, browserName: string, firstUpload?: Prom
   let uploaded = 0;
   let draftCreates = 0;
   let savedOrder: string[] = [];
+  let lastPatch: Record<string, unknown> | undefined;
   const respond = (route: Route, data: unknown) => route.fulfill({ json: data });
   await page.route("**/api/auth/me", (route) => respond(route, {
     user: { id: "staff-editor-mobile", telegramId: "990000002", role: "STAFF" }, dev: false,
@@ -67,6 +68,7 @@ async function editorFixture(page: Page, browserName: string, firstUpload?: Prom
     if (!saved) { await route.fulfill({ status: 404, json: { message: "Не найдено" } }); return; }
     if (route.request().method() === "PATCH") {
       const change = route.request().postDataJSON();
+      lastPatch = change;
       saved = { ...saved, ...change, title: change.title ?? "", category: change.category ?? "",
         priceMinor: change.priceMinor ?? 0, priceMissing: change.priceMinor == null,
         version: saved.version + 1 };
@@ -79,6 +81,7 @@ async function editorFixture(page: Page, browserName: string, firstUpload?: Prom
     get uploaded() { return uploaded; },
     get attributes() { return saved?.attributes; },
     get savedOrder() { return savedOrder; },
+    get lastPatch() { return lastPatch; },
   };
 }
 
@@ -156,8 +159,10 @@ test("catalog framing survives rotation and reload, closing discards changes", a
   const left = await image.evaluate(el => el.style.left);
   await save.click();
   await expect(dialog).toHaveCount(0);
-  await page.reload();
   const thumbnail = page.getByRole("img", { name: "Фото 1", exact: true });
+  // Let the post-save refetch commit before WebKit tears down the document.
+  await expect(thumbnail).toHaveAttribute("src", "/media/rotated.svg");
+  await page.reload();
   await expect(thumbnail).toHaveAttribute("src", "/media/rotated.svg");
   await open.click();
   await expect.poll(() => image.evaluate(el => el.style.left)).toBe(left);
@@ -242,5 +247,72 @@ test("staff selection mode deletes only selected drafts and keeps the existing b
   await expect.poll(() => hidden).toEqual(["published"]);
   await expect(page.locator(".bulk-select")).toHaveCount(0);
   await expect(page.getByText("Проданная 1", { exact: true })).toBeVisible();
+  expect(mobile.pageErrors).toEqual([]);
+});
+
+test("staff editor saves ordered categories and integer quantity", async ({ page, browserName }) => {
+  const mock = await editorFixture(page, browserName);
+  await page.goto("/#/staff/items/new");
+  await page.getByRole("button", { name: "Сохранить черновик" }).click();
+  await expect(page.getByRole("heading", { name: "Карточка вещи" })).toBeVisible();
+  const category = page.getByRole("button", { name: /Категория/ });
+  await category.click();
+  await page.getByRole("option", { name: "Платья и юбки" }).click();
+  await page.getByRole("option", { name: "Футболки и топы" }).click();
+  await page.getByRole("option", { name: "Брюки и джинсы" }).click();
+  await expect(page.getByRole("option", { name: "Брюки и джинсы" })).toBeVisible();
+  await page.getByRole("heading", { name: "Карточка вещи" }).click();
+  await expect(page.getByRole("option", { name: "Брюки и джинсы" })).toHaveCount(0);
+  await page.getByLabel("Количество, шт.").fill("7");
+  await page.getByRole("button", { name: "Сохранить черновик" }).click();
+  await expect.poll(() => mock.lastPatch).toMatchObject({
+    category: "dresses", categories: ["dresses", "tops", "trousers"], quantity: 7,
+  });
+  expect(mock.mobile.pageErrors).toEqual([]);
+});
+
+test("staff returns to the same filtered row after editing from a long list", async ({ page, browserName }) => {
+  const mobile = await installMobileMocks(page, browserName);
+  const items: Item[] = Array.from({ length: 160 }, (_, index) => ({
+    id: "item-" + index, sku: "SKU-" + index, title: "Партия " + String(index).padStart(3, "0"),
+    category: "tops", priceMinor: 1000, publication: "DRAFT", physical: "INTAKE",
+    version: 1, attributes: {}, measurements: {}, media: [], available: false,
+  }));
+  await page.route("**/api/auth/me", route => route.fulfill({ json: {
+    user: { id: "staff-list-mobile", telegramId: "990000002", role: "STAFF" }, dev: false,
+  } }));
+  await page.route("**/api/staff/categories", route => route.fulfill({ json: [
+    { id: "tops", name: "Футболки и топы", measurements: [], archived: false },
+  ] }));
+  await page.route(/\/api\/staff\/items\?/, route => {
+    const params = new URL(route.request().url()).searchParams;
+    const q = params.get("q") ?? "";
+    const state = params.get("state");
+    return route.fulfill({ json: { items: items.filter(item =>
+      (!q || (item.title + " " + item.sku).includes(q)) && (!state || item.publication === state)
+    ) } });
+  });
+  await page.route(/\/api\/staff\/items\/item-\d+$/, route => {
+    const id = new URL(route.request().url()).pathname.split("/").pop();
+    return route.fulfill({ json: items.find(item => item.id === id) });
+  });
+  await page.goto("/#/staff/items");
+  await page.getByLabel("Найти вещь").fill("Партия");
+  await page.getByRole("button", { name: "Черновики" }).click();
+  const row = page.locator(".staff-item-row").filter({ hasText: "Партия 080" });
+  await expect(row).toBeVisible();
+  await row.evaluate(el => el.scrollIntoView({ block: "center" }));
+  const before = await row.boundingBox();
+  expect(before).not.toBeNull();
+  await row.getByRole("button").click();
+  await expect(page.getByRole("heading", { name: "Карточка вещи" })).toBeVisible();
+  await page.getByRole("button", { name: "Назад", exact: true }).click();
+  await expect(page.getByLabel("Найти вещь")).toHaveValue("Партия");
+  await expect(page.getByRole("button", { name: "Черновики" })).toHaveClass(/selected/);
+  await expect(row).toBeInViewport();
+  await expect.poll(async () => {
+    const after = await row.boundingBox();
+    return after && before ? Math.abs(after.y - before.y) : Infinity;
+  }).toBeLessThan(16);
   expect(mobile.pageErrors).toEqual([]);
 });

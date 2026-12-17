@@ -70,7 +70,7 @@ export async function dashboard(c: PoolClient, first: string, last: string, now:
       coalesce(x.batch,b.name) AS batch,x.cost_minor AS cost,i.price_minor AS price,
       (SELECT coalesce(m.variants->>'240',m.variants->>'480') FROM media_assets m
        WHERE m.item_id=i.id AND m.state='READY' ORDER BY m.position,m.id LIMIT 1) AS photo,
-      a.id IS NOT NULL AS available,
+      a.id IS NOT NULL AS available, a.remaining AS quantity,
       (f.published AT TIME ZONE 'Europe/Minsk')::date::text AS published,
       coalesce(r.n,0) AS requests,coalesce(v.views,0) AS views,coalesce(v.adds,0) AS adds
     FROM items i LEFT JOIN searchable_items a ON a.id=i.id LEFT JOIN categories cat ON cat.id=i.category
@@ -88,9 +88,17 @@ export async function dashboard(c: PoolClient, first: string, last: string, now:
 
   const batches = (
     await c.query<Report["batches"][number]>(`
-    SELECT coalesce(x.batch,b.name) AS label,count(*)::int AS total,
-      count(*) FILTER (WHERE i.physical='SOLD')::int AS sold,
-      count(a.id)::int AS available FROM items i
+    WITH units AS (
+      SELECT u.item_id, count(*) FILTER (WHERE u.physical='SOLD') AS sold, count(*) AS removed
+      FROM stock_units u WHERE u.physical IN ('SOLD','INSPECTION','WRITTEN_OFF')
+        AND NOT EXISTS (SELECT FROM inventory_claim c WHERE c.item_id=u.item_id AND c.owner_id=u.operation_id)
+      GROUP BY u.item_id
+    )
+    SELECT coalesce(x.batch,b.name) AS label,
+      sum(coalesce(i.quantity + coalesce(u.removed,0),1))::int AS total,
+      sum(CASE WHEN i.physical='SOLD' THEN 1 ELSE coalesce(u.sold,0) END)::int AS sold,
+      sum(coalesce(a.remaining,0))::int AS available FROM items i
+    LEFT JOIN units u ON u.item_id=i.id
     LEFT JOIN searchable_items a ON a.id=i.id
     LEFT JOIN shop_costs x ON x.item_id=i.id LEFT JOIN supply_batches b ON b.id=i.batch_id
     WHERE i.publication<>'DRAFT' AND coalesce(x.batch,b.name) IS NOT NULL

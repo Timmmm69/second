@@ -57,7 +57,7 @@ test("readItems batches real SQL, preserves response/media/order and reads curre
   assert.deepEqual(items.map(i => i!.id), [itemIds[2], itemIds[0], itemIds[0]]);
   assert.deepEqual(items[0]!.media, []);
   assert.deepEqual(JSON.parse(JSON.stringify(items[1])), {
-    id: itemIds[0], sku: marker + "1", title: marker + "1", description: "", category: "accessories",
+    id: itemIds[0], sku: marker + "1", title: marker + "1", description: "", category: "accessories", categories: ["accessories"],
     priceMinor: 100, publication: "PUBLISHED", version: 1, hasDefect: true,
     defectDescription: "Затяжка", attributes: {}, measurements: {}, available: true,
     media: [
@@ -83,7 +83,7 @@ test("catalog pagination/filters and staff visibility use one item and one media
     const response = await app.inject({ url, headers: staff ? { cookie } : {} });
     assert.equal(response.statusCode, 200, response.body);
     const queries = spy.mock.calls.map(call => String(call.arguments[0]));
-    assert.equal(queries.filter(sql => /FROM (?:searchable_)?items i\b/.test(sql)).length, 1);
+    assert.equal(queries.filter(sql => /FROM (?:items|searchable_items|item_stock) i\b/.test(sql)).length, 1);
     assert.equal(queries.filter(sql => /FROM media_assets\b/.test(sql)).length, 1);
     return response.json();
   }
@@ -132,6 +132,25 @@ test("catalog pagination/filters and staff visibility use one item and one media
   assert.equal(options.statusCode, 200, options.body);
   assert.ok(options.json().brand.includes(marker));
   assert.ok(!options.json().brand.includes(marker + "-hidden"));
+});
+
+test("staff can reach records beyond the first 300 and request just their covers", async () => {
+  const extra = randomUUID();
+  await pool.query(`INSERT INTO items(sku,title,category,price_minor,created_at)
+    SELECT $1||n,$1||n,'tops',100,now()+n*interval '1 second' FROM generate_series(1,301) n`, [extra]);
+  try {
+    const list = async (query: string) => (await app.inject({
+      url: "/api/staff/items?covers=1&q=" + query, headers: { cookie },
+    })).json();
+    const first = await list(extra);
+    assert.equal(first.items.length, 300);
+    const last = await list(extra + "&offset=" + first.nextOffset);
+    assert.deepEqual(last.items.map((item: { sku: string }) => item.sku), [extra + "1"]);
+    assert.equal(last.nextOffset, undefined);
+    assert.deepEqual((await list(marker)).items.at(-1).media.map((m: { id: string }) => m.id), [mediaIds[2]]);
+  } finally {
+    await pool.query("DELETE FROM items WHERE sku LIKE $1", [extra + "%"]);
+  }
 });
 
 test("one shuffle covers every available item across pages and survives filtering", async () => {
@@ -250,7 +269,7 @@ test("Telegram item preview is public, escaped, and never exposes hidden stock",
     assert.doesNotMatch(preview.body, /<script>alert\(1\)<\/script>/);
     assert.match(preview.body, /name="robots" content="noindex"/);
     assert.match(preview.body, new RegExp("/#/items/" + id));
-    assert.equal(spy.mock.calls.filter(call => String(call.arguments[0]).includes("FROM items i WHERE i.id=ANY")).length, 1);
+    assert.equal(spy.mock.calls.filter(call => String(call.arguments[0]).includes("FROM item_stock i WHERE i.id=ANY")).length, 1);
     assert.equal(spy.mock.calls.filter(call => String(call.arguments[0]).includes("FROM media_assets")).length, 1);
     spy.mock.restore();
     assert.equal((await app.inject("/share/item/" + itemIds[41])).statusCode, 404);

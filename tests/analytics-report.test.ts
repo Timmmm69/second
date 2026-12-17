@@ -129,7 +129,14 @@ test("owner report counts partial fulfilments on the event date and does not era
       SELECT item_id,500,'Autumn' FROM order_lines WHERE order_id=ANY($1::uuid[])`,
       [[pickup, postal]],
     );
+    const counted = randomUUID();
+    await c.query(`INSERT INTO items(id,sku,title,category,price_minor,publication,physical,quantity)
+      VALUES ($1::uuid,($1::uuid)::text,'Test batch','tops',1000,'PUBLISHED','AVAILABLE',3)`, [counted]);
+    await c.query("INSERT INTO shop_costs(item_id,batch) VALUES ($1,'Counted batch')", [counted]);
+    await c.query("INSERT INTO stock_units(item_id,operation_id,physical) VALUES ($1,gen_random_uuid(),'SOLD')", [counted]);
     const reconciled = await dashboard(c, "2006-06-02", "2006-06-08", asOf, owner);
+    assert.deepEqual(reconciled.batches.find(b => b.label === "Counted batch"),
+      { label: "Counted batch", total: 4, available: 3, sold: 1 });
     assert.equal(reconciled.totals.profit, 1800);
     assert.equal(reconciled.totals.unknownCosts, 0);
     const month = await readOwnerAnalytics(c, 30, asOf);

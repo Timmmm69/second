@@ -34,6 +34,17 @@ test("invalid initData fails closed and does not trigger auth/me fallback", asyn
   assert.equal(fallback, 0);
 });
 
+test("a rate limited Telegram login can be retried in the same Mini App", async () => {
+  let logins = 0;
+  const bootstrap = createAuthBootstrap(async () => {
+    if (++logins === 1) throw Object.assign(new Error("RATE_LIMIT"), { status: 429 });
+    return { user: { role: "STAFF" }, dev: false };
+  }, async () => { throw new Error("unexpected fallback"); });
+  await assert.rejects(bootstrap("signed"), /RATE_LIMIT/);
+  assert.equal((await bootstrap("signed")).user?.role, "STAFF");
+  assert.equal(logins, 2);
+});
+
 test("late Telegram SDK calls auth exactly once after browser fallback", async () => {
   let get = 0, post = 0;
   const bootstrap = createAuthBootstrap(

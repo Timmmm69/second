@@ -95,6 +95,36 @@ test("blank drafts use true SQL nulls, survive reload and cannot be published or
   assert.equal(invalid.statusCode, 422);
 });
 
+test("a counted item matches every selected category and exposes only the first two", async () => {
+  const categories = ["tops", "outerwear", "accessories"];
+  const item = await createDraft({ title: "Три категории", category: categories[0], categories, priceMinor: 1100, quantity: 3 });
+  assert.deepEqual(item.categories, categories);
+  assert.equal(item.quantity, 3);
+  const path = "/staff/items/" + item.id;
+  for (const invalid of [{ quantity: -1 }, { quantity: 1.5 }, { categories: ["tops", "unknown"] }, { categories: ["tops", "tops"] }]) {
+    const response = await send("PATCH", path, { version: item.version, ...invalid });
+    assert.equal(response.statusCode, 422, response.body);
+  }
+  const published = await send("POST", path + "/publish", { version: item.version, checked: true });
+  assert.equal(published.statusCode, 200, published.body);
+  assert.deepEqual(published.json().categories, categories);
+  for (const category of categories) {
+    const page = await app.inject(`/api/catalog?ids=${item.id}&category=${category}`);
+    assert.equal(page.json().items.length, 1, page.body);
+    assert.deepEqual(page.json().items[0].categories, categories.slice(0, 2));
+    assert.equal(page.json().items[0].quantity, 3);
+  }
+  const arrival = await pool.query("SELECT snapshot FROM search_arrivals WHERE item_id=$1", [item.id]);
+  assert.deepEqual(arrival.rows[0].snapshot.categories, categories);
+  const empty = await send("PATCH", path, {
+    version: published.json().version, category: "tops", title: item.title, priceMinor: 1100, quantity: 0,
+  });
+  assert.equal(empty.statusCode, 200, empty.body);
+  assert.deepEqual(empty.json().categories, categories);
+  assert.equal((await app.inject(`/api/catalog?ids=${item.id}`)).json().items.length, 0);
+  assert.equal((await app.inject("/api/items/" + item.id)).json().available, false);
+});
+
 test("hiding cannot change the visibility of incomplete or complete drafts", async () => {
   const incomplete = await createDraft();
   const complete = await createDraft({ title: "Черновик", category: "tops", priceMinor: 1000 });

@@ -176,12 +176,17 @@ function Catalog() {
   useEffect(() => {
     if (!gridRef.current) return;
     const observer = new IntersectionObserver((entries) => {
-      const nearby = entries.filter((entry) => entry.isIntersecting).map((entry) => {
-        observer.unobserve(entry.target);
-        return (entry.target as HTMLElement).dataset.itemId!;
+      // Let the WebView release decoded photos as cards leave the viewport.
+      setNearbyPhotos((previous) => {
+        const nearby = new Set(previous);
+        for (const entry of entries) {
+          const id = (entry.target as HTMLElement).dataset.itemId!;
+          if (entry.isIntersecting) nearby.add(id);
+          else nearby.delete(id);
+        }
+        return nearby;
       });
-      if (nearby.length) setNearbyPhotos((previous) => new Set([...previous, ...nearby]));
-    }, { rootMargin: "100px 0px" });
+    }, { rootMargin: "400px 0px" });
     gridRef.current.querySelectorAll("[data-item-id]").forEach((element) => observer.observe(element));
     return () => observer.disconnect();
   }, [items]);
@@ -443,7 +448,8 @@ function Catalog() {
       ) : (
         <div className="product-grid" ref={gridRef}>
           {items.map((item, i) => (
-            <CatalogProductCard key={item.id} item={item} categoryName={categories.find((c) => c.id === item.category)?.name}
+            <CatalogProductCard key={item.id} item={item} categoryName={(item.categories ?? [item.category]).slice(0, 2)
+              .map(id => categories.find(c => c.id === id)?.name).filter(Boolean).join(" · ")}
               priority={i < 2} loadPhoto={i < 2 || nearbyPhotos.has(item.id)}
               selectionDisabled={authLoading}
               onOpen={() => go(`/items/${item.id}`)}
@@ -592,7 +598,7 @@ function CatalogProductCard({ item, categoryName, priority, loadPhoto, onOpen, s
     <div className="catalog-photo">
       <button className="product-image-button" aria-label={`Открыть ${item.title}`}
         ref={swipeRef} onClick={onOpen}>
-        {loadPhoto || photoSelected
+        {loadPhoto
           ? <Photo media={photo} alt={item.title} priority={priority || photoSelected} maxWidth={catalogPhotoWidth} />
           : <div className="photo-placeholder" aria-hidden="true" />}
       </button>
@@ -622,15 +628,26 @@ function ItemPage({ id,fresh }: { id: string; fresh?:boolean }) {
     // A keyed item mounts once per route. Reset before paint, never on API or photo updates.
     window.scrollTo({ top: 0, behavior: "instant" });
   }, []);
-  const { go, authLoading, selectionIds, setSelection, settings, toast, track } = useApp();
+  const { go, authLoading, selectionIds, setSelection, settings, toast, track, categories } = useApp();
   const [catalogItem] = useState(() => catalogCache?.items.find((item) => item.id === id));
   const [cachedDetail] = useState(() => {
     if(fresh) return;
     const cached = itemDetails.get(id);
-    return cached && Date.now() - cached.receivedAt < detailFreshFor ? cached.item : undefined;
+    return cached && cached.item.quantity == null && Date.now() - cached.receivedAt < detailFreshFor ? cached.item : undefined;
   });
   const { data, error, loading, reload } = useLoad<Item>(cachedDetail ? null : `/items/${id}`);
   const confirmed = data ?? cachedDetail;
+  const counted = confirmed?.quantity != null;
+  useEffect(() => {
+    if (!counted) return;
+    const refresh = () => { if (document.visibilityState === "visible") reload(); };
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [counted, reload]);
   useEffect(() => { if (confirmed?.id === id) track("product_viewed", id); }, [confirmed?.id, id, track]);
   const item = confirmed ?? (error ? undefined : catalogItem);
   useEffect(() => {
@@ -730,6 +747,9 @@ function ItemPage({ id,fresh }: { id: string; fresh?:boolean }) {
       </div>
     );
   const chosen = selectionIds.includes(id);
+  const categoryNames = (item.categories ?? [item.category]).slice(0, 2)
+    .map(id => categories.find(c => c.id === id)?.name).filter(Boolean);
+  const stock = item.quantity == null ? null : item.quantity ? `В наличии: ${item.quantity} шт.` : "Нет в наличии";
   const floating = available && showPurchaseBar && !gallery;
   const buy = async () => {
     if (!available || updating.current) return;
@@ -772,12 +792,17 @@ function ItemPage({ id,fresh }: { id: string; fresh?:boolean }) {
         ? productColor(item.attributes.color) : item.attributes[key]) ?? "").trim(),
     }))
     .filter(detail => detail.value);
+  if (categoryNames.length) details.unshift({
+    label: categoryNames.length === 1 ? "Категория" : "Категории",
+    value: categoryNames.join(" · "),
+  });
   return (
     <div className={`page item-page ${available ? "has-purchase-bar" : ""}`}>
       <div className="item-layout">
         <div>
           <button
             className="gallery-cover"
+            data-has-previous={index > 0 || undefined}
             ref={coverSwipeRef}
             style={media.length > 1 ? { touchAction: "pan-y pinch-zoom" } : undefined}
             onClick={() => setGallery(true)}
@@ -855,7 +880,7 @@ function ItemPage({ id,fresh }: { id: string; fresh?:boolean }) {
           )}
           <section className="detail-section">
             <h2>Детали вещи</h2>
-            <p>Единственный экземпляр.</p>
+            <p>{stock ?? "Единственный экземпляр."}</p>
             {details.length > 0 && (
               <dl className="details-list">
                 {details.map(({ label, value }) => (
@@ -886,7 +911,7 @@ function ItemPage({ id,fresh }: { id: string; fresh?:boolean }) {
           <div className="item-cta" ref={mainPurchase} data-floating={floating || undefined}>
             <div>
               <strong>{money(item.priceMinor)}</strong>
-              <small>Один экземпляр</small>
+              <small>{stock ?? "Один экземпляр"}</small>
             </div>
             {purchaseButton}
             <small>Вещь бронируется после оформления заявки</small>
@@ -898,7 +923,7 @@ function ItemPage({ id,fresh }: { id: string; fresh?:boolean }) {
           <ErrorBox error={actionError} />
           <div className="purchase-bar-content">
             <div className="purchase-bar-price">
-              <small>Цена</small>
+              <small>{stock ?? "Цена"}</small>
               <strong>{money(item.priceMinor)}</strong>
             </div>
             {purchaseButton}

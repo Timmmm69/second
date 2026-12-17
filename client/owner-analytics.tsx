@@ -357,7 +357,8 @@ function Inventory({ m }: { m: Model }) {
             sub={
               byn(rows.reduce((n, s) => n + (s.amount ?? 0), 0)) +
               (group === 4
-                ? " · в наличии " + stock.filter((p) => (p.batch || "Без завоза") === key).length
+                ? " · в наличии " + stock.filter((p) => (p.batch || "Без завоза") === key)
+                  .reduce((sum, p) => sum + (p.quantity ?? 1), 0)
                 : "")
             }
           >
