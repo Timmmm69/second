@@ -98,6 +98,16 @@ export function telegramMessages(origin: string, bot: string, contact?: string) 
     reply(kind: ReplyKind, photo?: string): TelegramMessage {
       switch (kind) {
         case "WELCOME_FIRST":
+        case "WELCOME_RETURN": {
+          const photo_file_id = photo || new URL("/luchok-welcome.jpg", origin).href;
+          if (kind === "WELCOME_RETURN") {
+            return {
+              ...message("С возвращением в «Лучок» 🧡" + hint, [
+                ...welcomeMenu, [button("orders"), { text: "Мои поиски", callback_data: "list" }],
+              ]),
+              photo_file_id,
+            };
+          }
           return {
             ...message([
               "<b>Привет из «Лучка» 🧡</b>",
@@ -108,11 +118,9 @@ export function telegramMessages(origin: string, bot: string, contact?: string) 
               "Как только она появится в магазине, мы пришлём вам уведомление с фотографией и ценой. Это бесплатно!",
             ].join("\n\n"), welcomeMenu),
             parse_mode: "HTML",
-            photo_file_id: photo || new URL("/luchok-welcome.jpg", origin).href,
+            photo_file_id,
           };
-        case "WELCOME_RETURN": return message("С возвращением в «Лучок» 🧡" + hint, [
-          ...welcomeMenu, [button("orders"), { text: "Мои поиски", callback_data: "list" }],
-        ]);
+        }
         case "HELP":
           return hasSupport
             ? message("Вы можете открыть магазин, посмотреть свои заявки или написать нам. Бот присылает уведомления, а на вопросы отвечает сотрудник магазина."+hint, menu)

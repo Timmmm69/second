@@ -71,7 +71,10 @@ test("welcome offers tracking, shop location and contact before the buyer has or
     text: "💬 Написать нам", web_app: { url: origin + "/?launch=support" },
   });
   const returning = bot.reply("WELCOME_RETURN");
-  assert.equal(returning.photo_file_id, undefined);
+  assert.equal(returning.photo_file_id, first.photo_file_id);
+  assert.equal(bot.reply("WELCOME_RETURN", "file-id").photo_file_id, "file-id");
+  assert.match(returning.text, /С возвращением/);
+  assert.deepEqual(returning.reply_markup.inline_keyboard.slice(0, 2), first.reply_markup.inline_keyboard);
   assert.deepEqual(returning.reply_markup.inline_keyboard[2].map(b => b.text), ["Мои заявки", "Мои поиски"]);
 });
 
