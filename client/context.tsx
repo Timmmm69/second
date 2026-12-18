@@ -15,6 +15,7 @@ export interface AppContextValue {
   selectionIds: string[];
   setSelection: (ids: string[]) => Promise<void>;
   refreshSelection: () => Promise<void>;
+  refreshEvents: () => void;
   go: (path: string) => void;
   path: string;
   refreshUser: () => Promise<void>;

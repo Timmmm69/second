@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { catalogAudiences, productSize } from "../shared/catalog-attributes.js";
 import { clothingBrands, clothingColors, clothingSeasons } from "../shared/clothing-options.js";
 import {
@@ -31,7 +31,16 @@ import "./searches.css";
 const endpoint = "/me/searches";
 type Preference = { channel: string; botUsername?: string };
 function useSave(done?: () => void) {
-  const { user, toast } = useApp();
+  const { user, settings, toast } = useApp();
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    generation.current++;
+    setBusy(false);
+    setChat("");
+    setError("");
+    setSaved(undefined);
+    return () => { generation.current++; };
+  }, [user?.id]);
   const [busy, setBusy] = useState(false);
   const [chat, setChat] = useState("");
   const [error, setError] = useState("");
@@ -49,18 +58,25 @@ function useSave(done?: () => void) {
   }, [saved]);
   async function save(body: Partial<SavedSearch> & { itemId?: string }, old?: SavedSearch, remove = false) {
     if (busy) return;
+    const ticket = generation.current;
+    const current = () => generation.current === ticket;
     setBusy(true);
     setError("");
     setChat("");
-    let bot = "luchok_secondhand_bot";
+    let bot = settings?.botUsername || "";
+    const offerChat = () => {
+      if (bot) setChat(bot);
+      else setError("Не удалось получить имя бота. Попробуйте ещё раз.");
+    };
     try {
       if (!user) {
-        setChat(bot);
+        offerChat();
         return;
       }
       let granted = false;
       if (!remove && (body.active ?? old?.active ?? true)) {
         const preference = await api<Preference>("/me/contact-preference");
+        if (!current()) return;
         bot = preference.botUsername || bot;
         if (preference.channel !== "available") {
           const app = tg();
@@ -78,18 +94,20 @@ function useSave(done?: () => void) {
             });
           }
           if (!granted) {
-            setChat(bot);
+            if (current()) offerChat();
             return;
           }
         }
       }
       for (let n = 0; ; n++) {
+        if (!current()) return;
         try {
           const result = await command<{ search: SavedSearch; duplicate?: boolean }>(
             endpoint + (old ? "/" + old.id : ""),
             { ...body, version: old?.version },
             remove ? "DELETE" : old ? "PATCH" : "POST",
           );
+          if (!current()) return;
           if (!remove) setSaved(result.search);
           toast(
             result.duplicate
@@ -103,19 +121,21 @@ function useSave(done?: () => void) {
           done?.();
           break;
         } catch (e) {
+          if (!current()) return;
           if (!(e instanceof ApiError) || e.code !== "BOT_ACCESS_PENDING") throw e;
           if (!granted || n >= 5) {
-            setChat(bot);
+            offerChat();
             return;
           }
           await new Promise((resolve) => setTimeout(resolve, 500));
         }
       }
     } catch (e) {
+      if (!current()) return;
       setError(e instanceof Error ? e.message : "Не удалось сохранить поиск");
       if (e instanceof ApiError && e.code === "STALE") done?.();
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   }
   const feedback = (
@@ -333,7 +353,7 @@ export function SearchOffer({ q, empty, clear }: { q: Criteria; empty: boolean; 
         </button>
         <button className="search-invite" onClick={() => go("/searches/new")}>
           <img src={knit} width="60" height="60" alt="" />
-          <span><strong>Ищете конкретную вещь?</strong>Бесплатно сообщим в Telegram, когда она появится.</span>
+          <span><strong>Ищете конкретную вещь?</strong>Сообщим в Telegram, когда она появится.</span>
           <Icon name="next" size={17} />
         </button>
       </aside>

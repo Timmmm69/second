@@ -58,6 +58,7 @@ test("welcome offers tracking, shop location and contact before the buyer has or
   assert.equal(first.photo_file_id, origin + "/luchok-welcome.jpg");
   assert.equal(first.parse_mode, "HTML");
   assert.match(first.text, /Не нашли то, что искали/);
+  assert.match(first.text, /остаток указан в карточке/);
   assert.ok(first.text.length <= 1024);
   assert.deepEqual(first.reply_markup.inline_keyboard, [
     [{ text: "🛍 Магазин", web_app: { url: origin + "/?launch=catalog" } },

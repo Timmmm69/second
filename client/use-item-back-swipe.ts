@@ -3,7 +3,7 @@ import { useCallback, type RefCallback } from "react";
 const intentDistance = 7;
 const directionRatio = 1.25;
 const edgeWidth = 40;
-const controls = "button:not(.gallery-cover), a, input, select, textarea, label, [contenteditable], [role='button'], .photo-thumbs, [role='dialog']";
+const controls = "button:not(.gallery-cover,.cover-open), a, input, select, textarea, label, [contenteditable], [role='button'], .photo-thumbs, [role='dialog']";
 
 export type BackSwipeDirection = "right" | "down";
 

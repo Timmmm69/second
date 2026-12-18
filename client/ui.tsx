@@ -16,6 +16,8 @@ import { measurementNames, type Media, type PhotoFrame } from "./types";
 import { tg } from "./telegram";
 export function Icon({ name, size = 22 }: { name: string; size?: number }) {
   const paths: Record<string, ReactNode> = {
+    send: <path d="M2 10 22 2l-7 20-4-8-9-4Zm9 4L22 2" />,
+    sort: <path d="M7 21V3m-5 5 5-5 5 5m5-5v18m-5-5 5 5 5-5" />,
     search: (
       <>
         <circle cx="10.5" cy="10.5" r="6.5" />
@@ -821,7 +823,7 @@ export function Sheet({
     app?.onEvent("viewportChanged", syncViewport);
     ref.current?.focus({ preventScroll: true });
     const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || window.__veshiCloseSheet !== close) return;
       if (e.key === "Escape") close();
       if (e.key === "Tab") {
         const elements = ref.current?.querySelectorAll<HTMLElement>(
@@ -833,7 +835,7 @@ export function Sheet({
         );
         if (!tabbable.length) return;
         const first = tabbable[0], last = tabbable[tabbable.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) {
           e.preventDefault();
           last.focus();
         } else if (!e.shiftKey && document.activeElement === last) {

@@ -40,7 +40,7 @@ test("catalog renders in stages while Telegram authentication is pending", async
     await page.goto("/#/catalog");
     const brand = page.getByRole("button", { name: /— главная/ }).locator("img");
     await expect.poll(() => brand.evaluate((image: HTMLImageElement) => image.naturalWidth / image.clientWidth)).toBeGreaterThanOrEqual(3);
-    await expect(page.getByRole("heading", { name: "Доступные вещи" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Новые поступления" })).toBeVisible();
     await expect(page.locator(".skeleton-grid")).toBeVisible();
     releaseCatalog();
     const cards = page.locator(".product-card");
@@ -114,7 +114,7 @@ test("catalog starts before the buyer bundle and secondary routes load separatel
   const catalogRequests = () => mobile.apiRequests.filter((request) => /^GET \/catalog\?/.test(request));
   try {
     await page.goto("/#/catalog", { waitUntil: "commit" });
-    await expect.poll(catalogRequests).toEqual([expect.stringMatching(/^GET \/catalog\?limit=16&sort=random&seed=\d+$/)]);
+    await expect.poll(catalogRequests).toEqual(["GET /catalog?limit=16&sort=new"]);
     await expect(page.locator(".product-card")).toHaveCount(0);
   } finally {
     release();
@@ -131,8 +131,9 @@ test("catalog starts before the buyer bundle and secondary routes load separatel
 });
 
 test("legacy default shuffles once per launch and an explicit newest choice persists", async ({ page, mobile }) => {
-  await page.goto("/#/about");
-  await page.evaluate(() => localStorage.setItem("catalogFilters", JSON.stringify({ sort: "new" })));
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("catalogFilters")) localStorage.setItem("catalogFilters", JSON.stringify({ sort: "new" }));
+  });
   const requests = () => mobile.apiRequests.filter(request => request.startsWith("GET /catalog?"));
   await page.goto("/#/catalog");
   await expect(page.locator(".product-card").first()).toBeVisible();
@@ -145,11 +146,72 @@ test("legacy default shuffles once per launch and an explicit newest choice pers
   await page.getByRole("button", { name: /^Фильтры/ }).click();
   await filterHeader(page, "Сначала показывать").click();
   await page.getByText("Новые поступления", { exact: true }).click();
-  await page.getByRole("button", { name: "Показать вещи" }).click();
+  await page.getByRole("button", { name: /^Показать вещи/ }).click();
   await expect.poll(() => requests().at(-1)).toBe("GET /catalog?limit=16&sort=new");
   await page.reload();
   await expect(page.locator(".product-card").first()).toBeVisible();
   expect(requests().slice(2)).toEqual(["GET /catalog?limit=16&sort=new", "GET /catalog?limit=16&sort=new"]);
+});
+
+test("category rail scrolls and the search offer follows the first pair", async ({ page }) => {
+  await page.goto("/#/catalog");
+  const rail = page.getByRole("group", { name: "Категории" });
+  await expect(rail).toBeVisible();
+  const scroll = page.getByRole("button", { name: "Прокрутить: Категории" });
+  await expect(scroll).toBeVisible();
+  await scroll.click();
+  await expect.poll(() => rail.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+  const offer = page.getByText("Ищете конкретную вещь?", { exact: true });
+  await expect(offer).toBeVisible();
+  expect(await offer.evaluate(element => {
+    const grid = element.closest(".product-grid")!;
+    const children = Array.from(grid.children);
+    return children.indexOf(element.closest(".search-hint")!);
+  })).toBe(2);
+});
+
+test("quick sorting changes the request and preserves the selected sort", async ({ page, mobile }) => {
+  await page.goto("/#/catalog");
+  await expect(page.getByRole("heading", { name: "Новые поступления" })).toBeVisible();
+  await page.getByRole("button", { name: "Сортировка" }).click();
+  const cheapest = page.getByRole("button", { name: "Дешевле" });
+  await cheapest.click();
+  await expect(page.getByRole("heading", { name: "Дешевле" })).toBeVisible();
+  await expect.poll(() => mobile.apiRequests.filter(request => request.startsWith("GET /catalog?")).at(-1))
+    .toBe("GET /catalog?limit=16&sort=price_asc");
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Дешевле" })).toBeVisible();
+  await page.getByRole("button", { name: "Сортировка" }).click();
+  await expect(cheapest).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Дороже" }).click();
+  await expect.poll(() => mobile.apiRequests.filter(request => request.startsWith("GET /catalog?")).at(-1))
+    .toBe("GET /catalog?limit=16&sort=price_desc");
+});
+
+test("filter count updates and comma prices reject a reversed range", async ({ page, mobile }) => {
+  const counts: string[] = [];
+  await page.route(/\/api\/catalog\/count\?/, async route => {
+    const query = new URL(route.request().url()).searchParams;
+    counts.push(query.toString());
+    await route.fulfill({ json: { count: query.has("minPrice") ? 7 : 12 } });
+  });
+  await openFilters(page);
+  const apply = page.getByRole("button", { name: /^Показать вещи/ });
+  await expect(apply).toHaveText("Показать вещи · 12");
+  const min = page.getByLabel("Цена от, BYN");
+  const max = page.getByLabel("Цена до, BYN");
+  await min.fill("20,99");
+  await max.fill("10,50");
+  await expect(apply).toBeDisabled();
+  await expect(page.getByText("Значение «от» не может быть больше значения «до».")).toBeVisible();
+  await max.fill("30,25");
+  await expect(apply).toBeEnabled();
+  await expect(apply).toHaveText("Показать вещи · 7");
+  expect(counts.at(-1)).toContain("minPrice=2099");
+  expect(counts.at(-1)).toContain("maxPrice=3025");
+  await apply.click();
+  await expect.poll(() => mobile.apiRequests.filter(request => request.startsWith("GET /catalog?")).at(-1))
+    .toContain("minPrice=2099&maxPrice=3025");
 });
 
 test("Telegram confirms closing and prevents content swipes from minimizing", async ({ page, mobile }) => {
@@ -174,18 +236,18 @@ test("the first, middle and last filters leave the next control visible and tapp
   await page.goto("/#/catalog");
   await expect(page.locator(".product-card").first()).toBeVisible();
   const catalogLayout = await page.evaluate(() => {
-    const [audience, category] = document.querySelectorAll<HTMLElement>(".catalog-page > .chips");
+    const [audience, category] = document.querySelectorAll<HTMLElement>(".catalog-page > .quick-row .chips");
     const actualGap = category.querySelector("button")!.getBoundingClientRect().top -
       audience.querySelector("button")!.getBoundingClientRect().bottom;
     const heading = document.querySelector<HTMLElement>(".catalog-page > .section-heading")!;
-    const headingStyle = getComputedStyle(heading);
+    const audienceStyle = getComputedStyle(audience);
     return {
       actualGap,
-      border: parseFloat(headingStyle.borderBottomWidth), borderStyle: headingStyle.borderBottomStyle,
+      border: parseFloat(audienceStyle.borderBottomWidth), borderStyle: audienceStyle.borderBottomStyle,
       catalogGap: document.querySelector(".product-grid")!.getBoundingClientRect().top - heading.getBoundingClientRect().bottom,
     };
   });
-  expect(catalogLayout.actualGap).toBeCloseTo(5.5, 1);
+  expect(catalogLayout.actualGap).toBeCloseTo(13, 1);
   expect(catalogLayout.border).toBe(1);
   expect(catalogLayout.borderStyle).toBe("solid");
   expect(catalogLayout.catalogGap).toBeGreaterThanOrEqual(8);
@@ -235,7 +297,7 @@ test("the first, middle and last filters leave the next control visible and tapp
   await visibleTapTarget(filterHeader(page, "Сезон"));
   await tapVisible(page, filterHeader(page, "Сезон"));
   await oneOpen(page, "Сезон");
-  await visibleTapTarget(page.getByRole("button", { name: "Показать вещи", exact: true }));
+  await visibleTapTarget(page.getByRole("button", { name: /^Показать вещи/ }));
   await screenshot(page, info, "last");
   await tapVisible(page, filterHeader(page, "Сезон"));
   await expect(page.locator('.catalog-filter-trigger[aria-expanded="true"]')).toHaveCount(0);
@@ -269,7 +331,7 @@ test("multiselection survives accordion switching, closing and applying without 
   await expect(category).toContainText("Категория · 2");
   await visibleTapTarget(page.getByLabel("Цена от, BYN").locator(".."));
   expect(catalogRequests(), "Changing the draft must not fetch catalog data").toBe(before);
-  await page.getByRole("button", { name: "Показать вещи", exact: true }).click();
+  await page.getByRole("button", { name: /^Показать вещи/ }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect.poll(catalogRequests).toBe(before + 1);
   await page.getByRole("button", { name: /^Фильтры,/ }).click();
@@ -957,6 +1019,8 @@ test("gesture arbitration rejects vertical, cancelled and multi-touch gallery dr
   await page.getByRole("button", { name: "Открыть фотогалерею", exact: true }).click();
   const gallery = page.locator(".gallery-view");
   const title = page.locator(".sheet-header h2");
+  await expect(title).toHaveText("Фото 1 из 3");
+  await syntheticDrag(gallery, 90, 3);
   await expect(title).toHaveText("Фото 1 из 3");
   const vertical = await syntheticDrag(gallery, 3, -100);
   expect(vertical.firstPrevented).toBe(false);

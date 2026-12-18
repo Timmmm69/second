@@ -56,7 +56,7 @@ async function installPhotoMocks(page: Page, browserName: string) {
     await route.fulfill({
       contentType: "image/webp",
       headers: { "cache-control": "public, max-age=15" },
-      body: await photoRaster(request.photo, request.width),
+      body: await photoRaster(request.photo % colours.length, request.width),
     });
     request.finished = true;
   });
@@ -245,6 +245,81 @@ test("catalog photo choices load eagerly in both directions without preloading t
   await expect(lastCover).toHaveCount(1);
   await expect.poll(() => decodedColour(lastCover)).toEqual(rgb(0));
   expect(photos.apiRequests.some((request) => /^GET \/items\//.test(request))).toBe(false);
+});
+
+for (const count of [0, 1, 4, 12]) {
+  test(`item with ${count} photos keeps its title, defect and purchase controls usable`, async ({ page, photos }) => {
+    const item = photos.items[0];
+    const originals = item.media;
+    item.media = Array.from({ length: count }, (_, photo) => {
+      const id = `photo-loading-0-${photo}`;
+      return {
+        ...originals[photo % originals.length],
+        id, position: photo, role: photo === 0 ? "FRONT" : count === 4 && photo === 1 ? "DEFECT" : "DETAIL",
+        url: `/media/${id}/480`,
+        variants: Object.fromEntries(widths.map((width) => [String(width), `/media/${id}/${width}`])),
+      };
+    });
+    item.title = "Длинное название вещи с подробным описанием модели и особенностей кроя для проверки узкого экрана";
+    item.hasDefect = true;
+    item.defectDescription = "Небольшое пятно на левом рукаве";
+    item.quantity = 3;
+    await openItem(page);
+
+    const cover = page.locator(".gallery-cover");
+    const title = page.getByRole("heading", { level: 1, name: item.title });
+    await title.scrollIntoViewIfNeeded();
+    await expect(title).toBeVisible();
+    expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await expect(page.getByText("В наличии: 3 шт.", { exact: true }).first()).toBeVisible();
+    const notice = page.locator(".defect-notice");
+    await expect(notice.locator("summary")).toHaveText("Есть дефект");
+    await expect(notice.getByText(item.defectDescription)).toBeVisible();
+    await expect(page.locator(".purchase-defect").first()).toContainText(item.defectDescription);
+    await expect(page.getByRole("button", { name: "В корзину", exact: true })).toBeEnabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+
+    const defectPhoto = page.getByRole("button", { name: /Фото дефекта/ });
+    if (count === 4) {
+      await defectPhoto.click();
+      await expect(page.getByRole("dialog")).toHaveAccessibleName("Фото 2 из 4");
+      await page.keyboard.press("Escape");
+    } else {
+      await expect(defectPhoto).toHaveCount(0);
+    }
+    if (count === 0) {
+      await expect(cover.locator(".photo-placeholder")).toHaveAttribute("aria-label", "Фотография не добавлена");
+      await expect(cover.getByRole("button", { name: "Открыть фотогалерею" })).toHaveCount(0);
+    } else {
+      await expect(cover.getByRole("button", { name: "Открыть фотогалерею" })).toBeVisible();
+    }
+    if (count <= 1) {
+      await expect(page.locator(".photo-thumbs")).toHaveCount(0);
+      await expect(cover.locator(".photo-counter")).toHaveCount(0);
+      return;
+    }
+    const last = page.getByRole("button", { name: `Фото ${count}`, exact: true });
+    await expect(page.locator(".photo-thumbs button")).toHaveCount(count);
+    await last.scrollIntoViewIfNeeded();
+    await last.click();
+    await expect(last).toHaveAttribute("aria-pressed", "true");
+    await expect(cover.locator(".photo-counter")).toHaveText(`${count} / ${count}`);
+    await cover.getByRole("button", { name: "Открыть фотогалерею" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toHaveAccessibleName(`Фото ${count} из ${count}`);
+    await expect(dialog.getByRole("button", { name: "Следующее фото" })).toBeDisabled();
+    await dialog.getByRole("button", { name: "Предыдущее фото" }).click();
+    await expect(dialog).toHaveAccessibleName(`Фото ${count - 1} из ${count}`);
+  });
+}
+
+test("zero stock disables purchase and explains availability", async ({ page, photos }) => {
+  Object.assign(photos.items[0], { quantity: 0, available: false });
+  await openItem(page);
+  await expect(page.getByText("Нет в наличии", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("Сейчас недоступно", { exact: true })).toBeVisible();
+  await expect(page.locator(".item-cta").getByRole("button", { name: "В корзину" })).toBeDisabled();
+  await expect(page.getByRole("region", { name: "Добавление вещи в корзину" })).toHaveCount(0);
 });
 
 test.describe("responsive photos on dense screens", () => {

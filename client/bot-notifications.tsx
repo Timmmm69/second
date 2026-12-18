@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ApiError, api, command } from "./api";
 import { useApp } from "./context";
 import { openTelegram, tg } from "./telegram";
@@ -17,14 +17,23 @@ const unsupported = "Откройте чат с ботом и нажмите «�
 
 export function BotNotifications({ firstOrderId }: { firstOrderId?: string }) {
   const { user, toast } = useApp();
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    generation.current++;
+    setBusy(false);
+    setFeedback("");
+    setShowChat(false);
+    return () => { generation.current++; };
+  }, [user?.id]);
   const { data, setData, reload, error } = useLoad<Preference>(user ? endpoint : null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [showChat, setShowChat] = useState(false);
   const prompt = Boolean(firstOrderId);
   if (prompt && (!data || data.decided || data.allowBot || data.firstOrderId !== firstOrderId)) return null;
-  const save = async (body: { allowBot: boolean } | { dismiss: true }) => {
+  const save = async (body: { allowBot: boolean } | { dismiss: true }, current: () => boolean) => {
     await command(endpoint, body, "PATCH");
+    if (!current()) return;
     if (data) setData({
       ...data, decided: true, allowBot: "allowBot" in body ? body.allowBot : data.allowBot,
       channel: "allowBot" in body && body.allowBot ? "available" : data.channel,
@@ -33,12 +42,15 @@ export function BotNotifications({ firstOrderId }: { firstOrderId?: string }) {
   };
   const enable = async () => {
     if (!data) return;
+    const ticket = generation.current;
+    const current = () => generation.current === ticket;
     setBusy(true);
     setFeedback("");
     setShowChat(false);
     try {
       let nativeGrant = false;
       const channel = data.channel === "available" ? data.channel : (await api<Preference>(endpoint)).channel;
+      if (!current()) return;
       if (channel !== "available") {
         const app = tg();
         if (channel === "blocked") {
@@ -55,15 +67,18 @@ export function BotNotifications({ firstOrderId }: { firstOrderId?: string }) {
         nativeGrant = await new Promise<boolean>((resolve, reject) => {
           try { app.requestWriteAccess?.(resolve); } catch (e) { reject(e); }
         });
+        if (!current()) return;
         if (!nativeGrant) {
-          if (prompt) await save({ dismiss: true });
+          if (prompt) await save({ dismiss: true }, current);
+          if (!current()) return;
           toast("Статусы заявок доступны в магазине.");
           return;
         }
       }
       for (let attempt = 0; ; attempt++) {
+        if (!current()) return;
         try {
-          await save({ allowBot: true });
+          await save({ allowBot: true }, current);
           break;
         } catch (e) {
           // The webhook can arrive shortly after the native callback.
@@ -71,26 +86,31 @@ export function BotNotifications({ firstOrderId }: { firstOrderId?: string }) {
           await new Promise(resolve => setTimeout(resolve, 500));
         }
       }
+      if (!current()) return;
       toast("Уведомления включены.");
     } catch (e) {
+      if (!current()) return;
       const unavailable = e instanceof ApiError && e.code === "BOT_BLOCKED";
       setFeedback(unavailable ? blocked : "Не удалось сохранить настройки. Попробуйте ещё раз.");
       setShowChat(unavailable);
       reload();
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   };
   const disable = async (dismiss: boolean) => {
+    const ticket = generation.current;
+    const current = () => generation.current === ticket;
     setBusy(true);
     setFeedback("");
     try {
-      await save(dismiss ? { dismiss: true } : { allowBot: false });
+      await save(dismiss ? { dismiss: true } : { allowBot: false }, current);
+      if (!current()) return;
       if (!dismiss) toast("Уведомления выключены. Статусы заявок доступны в магазине.");
     } catch {
-      setFeedback("Не удалось сохранить настройки. Попробуйте ещё раз.");
+      if (current()) setFeedback("Не удалось сохранить настройки. Попробуйте ещё раз.");
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   };
   if (!user) return null;

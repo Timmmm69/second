@@ -45,9 +45,9 @@ test("opted-in buyer funnel sends one private event per step and waits for the s
   await page.getByRole("button", { name: "В корзину", exact: true }).click();
   await expect.poll(events).toContain("selection_added");
   await page.getByRole("button", { name: "Перейти в корзину", exact: true }).click();
-  await page.getByRole("button", { name: "Перейти к оформлению" }).click();
+  await expect(page.getByRole("button", { name: /^Забронировать · / })).toBeEnabled();
   await expect.poll(events).toContain("checkout_started");
-  const submit = page.getByRole("button", { name: "Отправить заявку", exact: true });
+  const submit = page.getByRole("button", { name: /^Забронировать · / });
   await submit.click();
   await expect(page.getByText("Тестовый отказ")).toBeVisible();
   expect(events()).not.toContain("order_submitted");
@@ -91,6 +91,10 @@ test("decline, allow in the menu and withdraw govern private search diagnostics"
   await page.getByRole("button", { name: "Меню магазина" }).click();
   await page.getByRole("button", { name: "Отключить статистику" }).click();
   await page.goto("/#/catalog");
+  await expect(page.getByRole("searchbox")).toHaveValue("");
+  expect(await page.evaluate(() => localStorage.getItem("catalogFilters"))).not.toContain(query);
+  expect(await page.evaluate(() => localStorage.getItem("catalogStartup"))).not.toContain(query);
+  await page.getByRole("searchbox").fill(query);
   await page.getByRole("button", { name: "Очистить поиск" }).click();
   await page.getByRole("button", { name: "Найти вещи" }).click();
   await page.getByRole("button", { name: "Открыть " + sampleTitle }).click();

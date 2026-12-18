@@ -4,10 +4,11 @@
       (location.hash && location.hash !== "#/catalog") ||
       new URLSearchParams(location.search).has("tgWebAppStartParam")) return;
 
-  let path = "/catalog?limit=16&sort=random";
+  let path = "/catalog?limit=16&sort=new";
   try {
     const saved = localStorage.getItem("catalogFilters");
-    if (saved && saved !== "null" && saved !== '{"sort":"new"}' && saved !== '{"sort":"random"}') {
+    if (saved === '{"sort":"new"}' || saved === '{"sort":"random"}') path = "/catalog?limit=16&sort=random";
+    else if (saved && saved !== "null") {
       const startup = JSON.parse(localStorage.getItem("catalogStartup") || "null");
       if (startup?.filters !== saved || typeof startup.path !== "string" ||
           !startup.path.startsWith("/catalog?")) return;

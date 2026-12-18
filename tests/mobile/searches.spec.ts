@@ -14,7 +14,7 @@ test("free search from catalog, declined permission, measurements, management an
     route.fulfill({ json: { user: { id: "test", role: "BUYER" }, dev: false } }),
   );
   await page.route("**/api/me/contact-preference", (route) =>
-    route.fulfill({ json: { channel: canWrite ? "available" : "unknown" } }),
+    route.fulfill({ json: { channel: canWrite ? "available" : "unknown", botUsername: "test_shop_bot" } }),
   );
   await page.route("**/api/me/searches**", async (route) => {
     const request = route.request();
@@ -139,7 +139,7 @@ test("empty store and load failure never offer an unrestricted subscription", as
     route.fulfill({ json: { items: [], nextCursor: null } }),
   );
   await page.goto("/#/catalog");
-  await expect(page.getByText("Пока ничего не нашли")).toBeVisible();
+  await expect(page.getByText("Пока нет вещей")).toBeVisible();
   await expect(page.getByText("Включить уведомления")).toHaveCount(0);
   await page.route(/\/api\/catalog(?:\?.*)?$/, (route) =>
     route.fulfill({ status: 422, json: { message: "Ошибка каталога" } }),
@@ -148,6 +148,35 @@ test("empty store and load failure never offer an unrestricted subscription", as
   await page.getByRole("button", { name: "Найти вещи" }).click();
   await expect(page.getByText("Ошибка каталога")).toBeVisible();
   await expect(page.getByText("Включить уведомления")).toHaveCount(0);
+});
+
+test("leaving the search editor ignores a late Telegram permission", async ({ page, browserName }) => {
+  await installMobileMocks(page, browserName);
+  await page.route("**/api/auth/me", route =>
+    route.fulfill({ json: { user: { id: "test", role: "BUYER" }, dev: false } }));
+  await page.route("**/api/me/contact-preference", route =>
+    route.fulfill({ json: { channel: "unknown", botUsername: "test_shop_bot" } }));
+  let writes = 0;
+  await page.route("**/api/me/searches", route => {
+    if (route.request().method() !== "GET") writes++;
+    return route.fulfill({ json: [] });
+  });
+  await page.goto("/#/searches/new");
+  await page.evaluate(() => {
+    (window as any).Telegram.WebApp.requestWriteAccess = (cb: (result: boolean) => void) => {
+      (window as any).latePermission = cb;
+    };
+  });
+  await page.getByRole("button", { name: "Джинсы M" }).click();
+  await page.getByRole("button", { name: "Включить уведомления" }).click();
+  await page.waitForFunction(() => typeof (window as any).latePermission === "function");
+  await page.getByRole("button", { name: "Мои поиски" }).click();
+  await expect(page.getByRole("heading", { name: "Мои поиски" })).toBeVisible();
+  await page.evaluate(async () => {
+    (window as any).latePermission(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  expect(writes).toBe(0);
 });
 test("an alert opens a sold item directly without offering a release watch", async ({ page, browserName }) => {
   const { items } = await installMobileMocks(page, browserName);

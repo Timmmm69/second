@@ -257,7 +257,7 @@ export async function registerMedia(app: FastifyInstance) {
       body = z
         .object({
           role: z
-            .enum(["FRONT", "BACK", "LABEL", "MEASUREMENT", "DETAIL"])
+            .enum(["FRONT", "BACK", "LABEL", "MEASUREMENT", "DETAIL", "DEFECT"])
             .optional(),
           position: z.number().int().min(0).max(11).optional(),
           frame: z.object({

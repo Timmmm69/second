@@ -6,7 +6,7 @@ import { date, statusNames, type Event } from "./types";
 import { BotNotifications } from "./bot-notifications";
 
 export default function Events() {
-  const { user, go, toast } = useApp();
+  const { user, go, toast, refreshEvents } = useApp();
   const { data, error, loading, reload } = useLoad<{ events: Event[] }>(
     user ? "/me/events" : null,
   );
@@ -31,6 +31,7 @@ export default function Events() {
               onClick={() => {
                 command(`/me/events/${event.id}/read`)
                   .then(() => {
+                    refreshEvents();
                     reload();
                     if (event.orderId) go(`/orders/${event.orderId}`);
                   })

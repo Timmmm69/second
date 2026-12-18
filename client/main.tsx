@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { api, command, readLocal, saveLocal } from "./api";
+import { api, ApiError, command, readLocal, saveLocal } from "./api";
 import { captureShopEvent, setUsageConsent, usageConsent } from "./shop-analytics";
 import { hasTelegramLaunch, shopSource, type ShopEvent } from "../shared/shop-analytics.js";
 import { AppContext } from "./context";
@@ -19,13 +19,25 @@ import { useItemBackSwipe } from "./use-item-back-swipe";
 import { hashRoute, resolveLaunch } from "../shared/telegram-launch.js";
 import { createAuthBootstrap, retryableLogin } from "./auth-bootstrap";
 import { createReferenceCache } from "./reference-data";
-import { Button, ErrorBox, Icon, Loading, Sheet } from "./ui";
+import { Button, ErrorBox, Icon, Loading, Sheet, useLoad } from "./ui";
 import type { Category, Item, Settings, User, Role } from "./types";
 import Buyer from "./buyer";
 import luchokBrand from "./luchok-brand.webp";
 import "./style.css";
 import "./desk.css";
 import "./packing.css";
+import "./buyer.css";
+
+type Basket = { itemIds: string[]; items: Item[] };
+async function guestBasket(itemIds: string[]): Promise<Basket> {
+  const items = await Promise.all(itemIds.map(id =>
+    api<Item>(`/items/${encodeURIComponent(id)}`).catch(error => {
+      if (error instanceof ApiError && [400, 404, 410, 422].includes(error.status)) return null;
+      throw error;
+    }),
+  ));
+  return { itemIds, items: items.filter((item): item is Item => item !== null) };
+}
 const Staff = lazy(() => import("./staff"));
 const Owner = lazy(() => import("./owner"));
 
@@ -71,6 +83,20 @@ class RouteErrorBoundary extends Component<
     );
   }
 }
+function UnreadDot({ revision }: { revision: string }) {
+  const { data, reload } = useLoad<{ unread: boolean }>("/me/events?summary=1", revision);
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) reload(); };
+    document.addEventListener("visibilitychange", refresh);
+    const interval = window.setInterval(refresh, 60_000);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(interval);
+    };
+  }, [reload]);
+  return data?.unread ? <span id="order-updates" className="unread-dot" role="img" aria-label="Есть непрочитанные уведомления" /> : null;
+}
+
 function App() {
   const navRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -93,14 +119,15 @@ function App() {
     [authAttempt, setAuthAttempt] = useState(0),
     [settings, setSettings] = useState<Settings | null>(null),
     [categoryData, setCategoryData] = useState<{ key: string; categories: Category[] } | null>(null),
-    [selectionIds, setSelectionIds] = useState<string[]>(() =>
-      readLocal("selection", []),
-    ),
-    [selection, setItems] = useState<Item[]>([]),
+    [basket, setBasket] = useState<{ account?: string; itemIds: string[]; items: Item[] }>({ itemIds: [], items: [] }),
     [menu, setMenu] = useState(false),
     [toast, setToast] = useState(""),
     [offline, setOffline] = useState(!navigator.onLine),
     [sdkReady, setSdkReady] = useState(Boolean(tg()));
+  const [eventRevision, setEventRevision] = useState(0);
+  const account = user?.id;
+  const selectionIds = basket.account === account ? basket.itemIds : [];
+  const selection = basket.account === account ? basket.items : [];
   const navigated = useRef(false);
   const launchConsumed = useRef(Boolean(history.state?.launchConsumed));
   const go = useCallback((to: string) => {
@@ -115,9 +142,10 @@ function App() {
         window.scrollTo({ top: 0, behavior: "instant" });
       } else if (to === "/staff/items" && history.state?.staffItemFromList === current) {
         history.back();
-      } else if (fromCatalog && to.startsWith("/items/")) {
+      } else if (to.startsWith("/items/") && !current.startsWith("/staff") && !current.startsWith("/owner")) {
         // Mark this specific entry so back never leaves the shop on a deep link.
-        history.pushState({ ...history.state, itemOpenedFromCatalog: to }, "", "#" + to);
+        history.replaceState({ ...history.state, returnY: window.scrollY }, "");
+        history.pushState({ launchConsumed: true, buyerItem: to }, "", "#" + to);
         setPath(to);
       } else {
         location.hash = to;
@@ -135,7 +163,7 @@ function App() {
     }
     if (!current.startsWith("/items/")) return;
     tapFeedback("light");
-    if (history.state?.itemOpenedFromCatalog === current) history.back();
+    if (history.state?.buyerItem === current) history.back();
     else location.replace("#/catalog");
   }, []);
   const itemSwipeRef = useItemBackSwipe((path.startsWith("/items/") || path.startsWith("/staff/items/")) && !menu, closeItem);
@@ -267,7 +295,7 @@ function App() {
       const nextPath = hashRoute(location.hash);
       setPath(nextPath);
       // The item page resets after it commits, without inheriting smooth scrolling.
-      if (!nextPath.startsWith("/items/")) window.scrollTo({ top: 0 });
+      if (!nextPath.startsWith("/items/")) window.scrollTo({ top: 0, behavior: "instant" });
     };
     const net = () => setOffline(!navigator.onLine);
     window.addEventListener("hashchange", fn);
@@ -414,14 +442,15 @@ function App() {
         setMenu(false);
         return;
       }
-      if (history.length > 1) history.back();
+      if (path.startsWith("/items/")) closeItem();
+      else if (history.length > 1) history.back();
       else go("/catalog");
     };
     if (root && !menu) app.BackButton.hide();
     else app.BackButton.show();
     app.BackButton.onClick(back);
     return () => app.BackButton.offClick(back);
-  }, [path, menu, go, sdkReady]);
+  }, [path, menu, go, sdkReady, closeItem]);
   useEffect(() => {
     const app = tg();
     const viewport = window.visualViewport;
@@ -575,48 +604,48 @@ function App() {
     const timer = setTimeout(() => setToast(""), 4500);
     return () => clearTimeout(timer);
   }, [toast]);
+  // Account baskets are authoritative on the server. Never seed a guest
+  // basket from the last account to use this WebView.
+  const basketRequest = useRef(0);
+  const basketWrite = useRef<Promise<Basket> | null>(null);
   const refreshSelection = useCallback(async () => {
-    if (user) {
-      const data = await api<{ itemIds: string[]; items: Item[] }>(
-        "/me/selection",
-      );
-      setSelectionIds(data.itemIds);
-      setItems(data.items);
-      saveLocal("selection", data.itemIds);
-    } else {
-      const ids = readLocal<string[]>("selection", []);
-      const fetched = await Promise.all(
-        ids.map((id) => api<Item>(`/items/${id}`).catch(() => null)),
-      );
-      setSelectionIds(ids);
-      setItems(fetched.filter((i): i is Item => i !== null));
-    }
-  }, [user]);
+    await basketWrite.current?.catch(() => {});
+    const request = ++basketRequest.current;
+    const data = account
+      ? await api<Basket>("/me/selection")
+      : await guestBasket(readLocal<string[]>("guestSelection", []));
+    if (request === basketRequest.current) setBasket({ account, ...data });
+  }, [account]);
   useEffect(() => {
     if (!authLoading) refreshSelection().catch(() => {});
+    return () => { basketRequest.current++; };
   }, [authLoading, refreshSelection]);
   const setSelection = useCallback(
     async (ids: string[]) => {
       const unique = [...new Set(ids)];
-      if (user) {
-        const data = await command<{ itemIds: string[]; items: Item[] }>(
-          "/me/selection",
-          { itemIds: unique },
-          "PUT",
-        );
-        setSelectionIds(data.itemIds);
-        setItems(data.items);
-      } else {
-        const fetched = await Promise.all(
-          unique.map((id) => api<Item>(`/items/${id}`).catch(() => null)),
-        );
-        setSelectionIds(unique);
-        setItems(fetched.filter((i): i is Item => i !== null));
+      const request = ++basketRequest.current;
+      const change = account
+        ? command<Basket>("/me/selection", { itemIds: unique, expected: selectionIds }, "PUT")
+        : guestBasket(unique);
+      basketWrite.current = change;
+      try {
+        const data = await change;
+        if (request !== basketRequest.current) return;
+        if (!account) {
+          if (JSON.stringify(readLocal("guestSelection", [])) !== JSON.stringify(selectionIds))
+            throw new ApiError(409, { code: "SELECTION_CHANGED", message: "Корзина изменилась. Проверьте состав." });
+          saveLocal("guestSelection", unique);
+        }
+        setBasket({ account, ...data });
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "SELECTION_CHANGED") await refreshSelection();
+        throw e;
+      } finally {
+        if (basketWrite.current === change) basketWrite.current = null;
       }
       for (const id of unique) if (!selectionIds.includes(id)) track("selection_added", id);
-      saveLocal("selection", unique);
     },
-    [user, selectionIds, track],
+    [account, selectionIds, track, refreshSelection],
   );
   const authenticated = () => {
     if (user) return true;
@@ -662,6 +691,7 @@ function App() {
         selectionIds,
         setSelection,
         refreshSelection,
+        refreshEvents: () => setEventRevision(value => value + 1),
         go,
         path,
         refreshUser,
@@ -670,18 +700,18 @@ function App() {
         offline,
       }}
     >
-      <div className={`app-shell ${staff ? "service-shell" : ""}`}>
+      <div className={`app-shell ${staff ? "service-shell" : "buyer-shell"}`}>
         {!staff && path === "/catalog" && (
           <p className="pull-secret" aria-hidden="true">Здесь ничего интересного🦄</p>
         )}
-        <header className="app-header">
+        <header className={`app-header${!staff && path !== "/catalog" ? " sub-header" : ""}`}>
           <div className="header-start">
-            {!rootPath && (
+            {(!rootPath || (!staff && path !== "/catalog")) && (
               <button
                 className="icon-button"
                 aria-label="Назад"
                 onClick={() =>
-                  history.length > 1 ? history.back() : go("/catalog")
+                  path.startsWith("/items/") ? closeItem() : history.length > 1 ? history.back() : go("/catalog")
                 }
               >
                 <Icon name="back" />
@@ -696,6 +726,10 @@ function App() {
               {staff && <span className="mode-caption">{user?.role === "OWNER" ? "Владелец" : "Сотрудник"}</span>}
             </button>
           </div>
+          {!staff && path === "/catalog" && import.meta.env.VITE_PUBLIC_DEMO !== "1" &&
+            <button className="icon-button search-bell" aria-label="Мои поиски" onClick={() => go("/searches")}>
+              <Icon name="bell" />
+            </button>}
           <button
             className="icon-button"
             aria-label="Меню магазина"
@@ -773,26 +807,31 @@ function App() {
                 ["/selection", "bag", "Корзина"],
                 ["/orders", "orders", "Мои заявки"],
               ]
-          ).map(([to, icon, label]) => (
+          ).map(([to, icon, label]) => {
+            const active = path === to || (to === "/staff/queue" && (path.startsWith("/staff/orders/") || path.startsWith("/staff/queue/"))) ||
+              (to === "/owner" && path.startsWith("/owner/")) || (to === "/orders" && path.startsWith("/orders/")) ||
+              (to === "/selection" && path.startsWith("/checkout"));
+            return (
             <button
               key={to}
-              className={
-                path === to || (to==="/staff/queue" && (path.startsWith("/staff/orders/") || path.startsWith("/staff/queue/"))) || (to === "/owner" && path.startsWith("/owner/")) || (to === "/orders" && path.startsWith("/orders/"))
-                  ? "active"
-                  : ""
-              }
+              className={active ? "active" : ""}
               onClick={() => go(to)}
-              aria-current={path === to || (to==="/staff/queue" && (path.startsWith("/staff/orders/") || path.startsWith("/staff/queue/"))) || (to === "/owner" && path.startsWith("/owner/")) ? "page" : undefined}
+              aria-current={active ? "page" : undefined}
+              aria-label={to === "/orders" ? label : undefined}
+              aria-describedby={to === "/orders" ? "order-updates" : undefined}
             >
               <span className="nav-icon">
                 <Icon name={icon} />
+                {to === "/orders" && account && !authLoading && import.meta.env.VITE_PUBLIC_DEMO !== "1" && (
+                  <UnreadDot key={account} revision={eventRevision + (path.startsWith("/orders") ? path : "")} />
+                )}
                 {to === "/selection" && selectionIds.length > 0 && (
                   <span className="count-badge">{selectionIds.length}</span>
                 )}
               </span>
               <span>{label}</span>
             </button>
-          ))}
+          ); })}
         </nav>
       </div>
       {toast && (
@@ -819,7 +858,7 @@ function App() {
             {import.meta.env.VITE_PUBLIC_DEMO!=="1" && <button onClick={() => go("/searches")}><Icon name="bell" />Мои поиски<Icon name="next" /></button>}
             <button onClick={() => go("/events")}>
               <Icon name="bell" />
-              Уведомления и контакты
+              Уведомления и данные
               <Icon name="next" />
             </button>
             {user && (user.role === "STAFF" || user.role === "OWNER") && (

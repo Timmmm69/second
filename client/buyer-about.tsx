@@ -1,3 +1,4 @@
+import { StoreDocuments } from "./buyer-documents";
 import { useState } from "react";
 import { useApp } from "./context";
 import { MapLink } from "./buyer-widgets";
@@ -35,24 +36,17 @@ export default function About() {
       <p className="small-text">На примерке можно отказаться от части вещей. Точный срок брони появится после проверки.</p>
       <button className="text-link" onClick={()=>setDetails("pickup")}>Все условия бронирования</button>
     </section>
-    <section className="about-section shipping-story">
+    {Object.values(settings.carriers).some(carrier => carrier.enabled) && <section className="about-section shipping-story">
       <div className="section-heading"><Icon name="box"/><h2>Удобнее с доставкой?</h2></div>
       <p>{guide.shippingSummary}. Укажите получателя и пункт выдачи — домашний адрес не нужен.</p>
       <p className="muted">Отправку оформляет сотрудник. Расходы и порядок оплаты согласуем с вами до передачи посылки.</p>
       <button className="text-link" onClick={()=>setDetails("shipping")}>Как устроена доставка</button>
-    </section>
+    </section>}
     <section className="about-section">
       <h2>Поможем с выбором и получением</h2><p>Есть вопрос о вещи, примерке или доставке? Если уже оформили обращение, подготовьте его номер — так мы быстрее разберёмся.</p>
       {settings.telegramUsername && !demo ? <Button secondary onClick={()=>openTelegram(settings.telegramUsername)}>Написать магазину</Button> : phone && !demo ? <a className="button secondary" href={`tel:${settings.phone}`}>Позвонить {settings.phone}</a> : <p className="small-text">{demo ? "Связь с магазином появится после подключения подтверждённого контакта поддержки." : "Контакт поддержки уточняется. Адрес и график посещения указаны выше."}</p>}
     </section>
-    <footer className="store-footer">
-      <h2>Сведения и правила</h2>
-      {settings.seller && <p className="pre-wrap">{settings.seller}</p>}
-      <details className="document"><summary>Возвраты и обращения</summary><p className="pre-wrap">{guide.returns}</p></details>
-      <details className="document"><summary>Данные для получения</summary><p className="pre-wrap">{guide.privacy}</p></details>
-      {settings.documentStatus === "APPROVED" ? Object.entries(settings.documents).map(([key,text])=><details className="document" key={key}><summary>{{privacy:"Обработка персональных данных",reservation:"Бронирование и получение",shipping:"Условия отправки",returns:"Правила возврата товаров"}[key] || key}</summary><p className="pre-wrap">{text}</p></details>) : <p className="small-text">Документы продавца готовятся к публикации. Приём реальных обращений откроется после проверки сведений и условий.</p>}
-      <p className="small-text">Время Минска · цены в BYN</p>
-    </footer>
+    <StoreDocuments />
     {details && <Sheet title={details === "pickup" ? "Бронь с примеркой" : "Доставка в пункт выдачи"} onClose={()=>setDetails(null)}><p className="pre-wrap">{guide[details]}</p><p className="pre-wrap">{details === "shipping" ? guide.dispatch : guide.cancellation}</p><Button secondary onClick={()=>setDetails(null)}>Понятно</Button></Sheet>}
   </div>;
 }

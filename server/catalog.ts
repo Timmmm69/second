@@ -176,6 +176,20 @@ const catalogQuery = z.object({
   season: optionValues,
   sizeLabel: optionValues,
 }).catchall(z.string());
+function catalogFilters(query: unknown) {
+  const q = catalogQuery.parse(query);
+  let criteria = catalogCriteria(q, true);
+  if (q.criteria) {
+    try { criteria = criteriaSchema.parse(JSON.parse(q.criteria)); }
+    catch { throw new AppError(422, "SEARCH", "Проверьте условия поиска"); }
+  }
+  const idsFilter = q.ids ? z.array(z.uuid()).max(500).parse(q.ids.split(",")) : undefined;
+  for (const value of [q.minPrice, q.maxPrice]) if (value)
+    assert(Number.isFinite(+value) && +value >= 0, 422, "FILTER", "Укажите корректный диапазон");
+  if (q.minPrice && q.maxPrice)
+    assert(+q.minPrice <= +q.maxPrice, 422, "FILTER", "Минимальная цена больше максимальной");
+  return { q, criteria, idsFilter };
+}
 const catalogSize = `CASE
   WHEN i.attributes->>'sizeSystem' = 'CM' AND btrim(i.attributes->>'sizeLabel') <> ''
     THEN 'на ' || btrim(i.attributes->>'sizeLabel') || ' см'
@@ -231,17 +245,17 @@ export async function registerCatalog(app: FastifyInstance) {
     return { availableIds: rows.map(({ id }) => id) };
   });
 
-  app.get("/catalog", async (req) => {
-    const q = catalogQuery.parse(req.query);
-    let criteria=catalogCriteria(q,true);
-    if(q.criteria) {
-      try { criteria=criteriaSchema.parse(JSON.parse(q.criteria)); }
-      catch { throw new AppError(422,"SEARCH","Проверьте условия поиска"); }
+  app.get("/catalog/count", async (req) => {
+    const { criteria, idsFilter } = catalogFilters(req.query);
+    if (!idsFilter && !Object.keys(criteria).length) {
+      const { rows } = await pool.query("SELECT count(*)::int AS count FROM searchable_items");
+      return rows[0];
     }
-    const idsFilter = q.ids ? z.array(z.uuid()).max(500).parse(q.ids.split(",")) : undefined;
-    for (const value of [q.minPrice,q.maxPrice]) if(value)
-      assert(Number.isFinite(+value) && +value>=0,422,"FILTER","Укажите корректный диапазон");
-    if(q.minPrice && q.maxPrice) assert(+q.minPrice<=+q.maxPrice,422,"FILTER","Минимальная цена больше максимальной");
+    const rows = await currentMatches(pool, criteria, {}, 0, undefined, idsFilter);
+    return { count: rows.length };
+  });
+  app.get("/catalog", async (req) => {
+    const { q, criteria, idsFilter } = catalogFilters(req.query);
     // Cursor is an opaque offset scoped to currently applied query; stock always comes from PostgreSQL.
     const offset = q.cursor
       ? Number(Buffer.from(q.cursor, "base64url").toString())
@@ -279,15 +293,31 @@ export async function registerCatalog(app: FastifyInstance) {
     return { itemIds, items: (await readItems(itemIds)).filter((item) => item?.publication !== "DRAFT") };
   });
   app.put("/me/selection", async (req) => {
-    const { itemIds } = z.object({ itemIds: ids }).parse(req.body),
-      distinct = [...new Set(itemIds)];
-    await pool.query(
-      "INSERT INTO selections(user_id,item_ids) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET item_ids=excluded.item_ids,updated_at=now()",
-      [req.actor.id, distinct],
+    const { itemIds, expected } = z.object({ itemIds: ids, expected: ids.optional() }).parse(req.body);
+    const distinct = [...new Set(itemIds)];
+    // A stale tab must not replace a newer basket when undoing a removal.
+    const result = await pool.query(
+      `INSERT INTO selections(user_id,item_ids) VALUES($1,$2)
+       ON CONFLICT(user_id) DO UPDATE SET item_ids=excluded.item_ids,updated_at=now()
+       WHERE $3::uuid[] IS NULL OR selections.item_ids=$3`,
+      [req.actor.id, distinct, expected ?? null],
     );
+    assert(result.rowCount === 1, 409, "SELECTION_CHANGED", "Корзина изменилась. Проверьте обновлённый состав.");
     return { itemIds: distinct, items: (await readItems(distinct)).filter((item) => item?.publication !== "DRAFT") };
   });
   app.get("/me/events", async (req) => {
+    if ((req.query as { summary?: string }).summary === "1") {
+      // Restrict the badge to the same events the buyer can open and mark as read.
+      const { rows } = await pool.query(
+        `SELECT EXISTS (
+          SELECT 1 FROM (
+            SELECT read_at FROM user_events WHERE user_id=$1 ORDER BY created_at DESC LIMIT 200
+          ) recent WHERE read_at IS NULL
+        ) AS unread`,
+        [req.actor.id],
+      );
+      return rows[0];
+    }
     const { rows } = await pool.query(
       'SELECT id,type,message,created_at AS "createdAt",order_id AS "orderId",read_at AS "readAt" FROM user_events WHERE user_id=$1 ORDER BY created_at DESC LIMIT 200',
       [req.actor.id],

@@ -1,0 +1,185 @@
+import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { installMobileMocks } from "./helpers";
+import { money } from "../../client/types.js";
+
+const { settings } = JSON.parse(readFileSync(new URL("../../preview/catalog.json", import.meta.url), "utf8"));
+
+async function mockCart(page: Page, browserName: string, count: number, enabled = { EUROPOST: true, BELPOST: true }) {
+  const fixture = await installMobileMocks(page, browserName);
+  const items = Array.from({ length: count }, (_, index) => ({
+    ...fixture.items[index % fixture.items.length],
+    id: "cart-item-" + index, title: "Вещь " + (index + 1), sku: "TEST-" + index,
+    priceMinor: 1000 + index * 100, available: true,
+  }));
+  let ids = items.map(item => item.id);
+  const orders: { key: string | null; body: Record<string, unknown> }[] = [];
+  let orderMode: "success" | "lost" | "changed" | "unavailable" = "success";
+  const draft = { method: "PICKUP", phone: "+375291234567", draftToken: "test-draft",
+    draftRevision: 0, saveRecipient: true, recipientVersion: 0 };
+  await page.route("**/api/auth/me", route => route.fulfill({ json: {
+    user: { id: "cart-buyer", telegramId: "123456789", role: "BUYER" }, dev: false,
+  } }));
+  await page.route("**/api/settings", route => route.fulfill({ json: {
+    ...settings, acceptingOrders: true,
+    carriers: { EUROPOST: { enabled: enabled.EUROPOST, terms: "Тестовые условия" },
+      BELPOST: { enabled: enabled.BELPOST, terms: "Тестовые условия" } },
+  } }));
+  await page.route("**/api/me/selection", async route => {
+    if (route.request().method() === "PUT") ids = route.request().postDataJSON().itemIds;
+    await route.fulfill({ json: { itemIds: ids, items: items.filter(item => ids.includes(item.id)) } });
+  });
+  await page.route("**/api/me/checkout-draft", route => route.fulfill({ json: draft }));
+  await page.route("**/api/orders", async route => {
+    orders.push({ key: await route.request().headerValue("idempotency-key"), body: route.request().postDataJSON() });
+    if (orderMode === "lost") { orderMode = "success"; await route.abort("failed"); return; }
+    if (orderMode === "changed") {
+      orderMode = "success";
+      items[0].priceMinor += 500;
+      items[0].version++;
+      await route.fulfill({ status: 409, json: { code: "ITEM_CHANGED", message: "Цена изменилась" } });
+      return;
+    }
+    if (orderMode === "unavailable") {
+      orderMode = "success";
+      items[1].available = false;
+      await route.fulfill({ status: 409, json: { code: "AVAILABILITY_CONFLICT", message: "Вещь недоступна" } });
+      return;
+    }
+    await route.fulfill({ json: { id: "test-order", number: 1001, status: "CHECKING", method: "PICKUP",
+      lines: [], totalMinor: 0, recipient: draft, createdAt: "2026-01-01T12:00:00Z", ruleSnapshot: {} } });
+  });
+  await page.route("**/api/operations/*", route => route.fulfill({ status: 404, json: { code: "NOT_FOUND" } }));
+  await page.route("**/api/orders/test-order", route => route.fulfill({ status: 404, json: { code: "NOT_FOUND" } }));
+  return { items, orders, unexpectedRequests: fixture.unexpectedRequests,
+    mode: (mode: typeof orderMode) => { orderMode = mode; } };
+}
+
+const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
+
+for (const count of [1, 3, 8, 12]) {
+  test("cart composition and undo with " + count + " items", async ({ page, browserName }) => {
+    const { unexpectedRequests } = await mockCart(page, browserName, count);
+    await page.goto("/#/selection");
+    if (count > 3) {
+      const fold = button(page, /^Показать все /);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await fold.click();
+      await expect(button(page, "Свернуть состав")).toHaveAttribute("aria-expanded", "true");
+    }
+    await expect(page.locator(".cart-entry")).toHaveCount(count);
+    await expect(button(page, count === 1 ? /^Забронировать · / : "Проверить бронь")).toBeEnabled();
+    await button(page, "Убрать Вещь 1").click();
+    await expect(page.getByRole("status").getByText("Убрано из корзины")).toBeVisible();
+    await button(page, "Вернуть").click();
+    if (count > 3 && await button(page, /^Показать все /).isVisible()) await button(page, /^Показать все /).click();
+    await expect(page.locator(".cart-entry")).toHaveCount(count);
+    expect(unexpectedRequests).toEqual([]);
+  });
+}
+
+test("unavailable part requires confirmation before proceeding with the remainder", async ({ page, browserName }) => {
+  const { items, unexpectedRequests } = await mockCart(page, browserName, 3);
+  items[1].available = false;
+  items[1].temporarilyBusy = true;
+  await page.goto("/#/selection");
+  await expect(page.getByText("Временно занята")).toBeVisible();
+  await expect(button(page, "Подождать или найти похожие")).toBeVisible();
+  await expect(button(page, "Проверить бронь")).toHaveCount(0);
+  await button(page, /^Продолжить · /).click();
+  await expect(page.getByText("Временно занята")).toHaveCount(0);
+  await button(page, "Вернуть").click();
+  await expect(page.getByText("Временно занята")).toBeVisible();
+  await button(page, "Убрать недоступные").click();
+  await expect(button(page, "Проверить бронь")).toBeEnabled();
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test("carrier changes clear office fields and disabled methods stay hidden", async ({ page, browserName }) => {
+  await mockCart(page, browserName, 1);
+  await page.goto("/#/selection");
+  await button(page, "Доставка").click();
+  await button(page, "Белпочта").click();
+  await page.getByLabel("Отделение или его адрес").fill("Тест 1");
+  await page.getByLabel("Индекс отделения, если известен").fill("123456");
+  await button(page, "Европочта").click();
+  await expect(page.getByLabel("Предпочтительное отделение, если известно")).toHaveValue("");
+  await expect(page.getByLabel("Индекс отделения, если известен")).toHaveCount(0);
+  await button(page, "Белпочта").click();
+  await expect(page.getByLabel("Отделение или его адрес")).toHaveValue("");
+  await expect(page.getByLabel("Индекс отделения, если известен")).toHaveValue("");
+});
+
+test("disabled carrier is not offered", async ({ page, browserName }) => {
+  await mockCart(page, browserName, 1, { EUROPOST: true, BELPOST: false });
+  await page.goto("/#/selection");
+  await button(page, "Доставка").click();
+  await expect(button(page, "Европочта")).toBeVisible();
+  await expect(button(page, "Белпочта")).toHaveCount(0);
+});
+
+test("rules close back to review and changed price requires a fresh review", async ({ page, browserName }) => {
+  const { items, orders, mode } = await mockCart(page, browserName, 3);
+  await page.goto("/#/selection");
+  await button(page, "Проверить бронь").click();
+  const review = page.getByRole("dialog", { name: "Проверьте бронь" });
+  await expect(review).toBeVisible();
+  await review.getByRole("button", { name: "правила магазина и условия обработки данных" }).click();
+  await expect(page.getByRole("dialog", { name: "Правила магазина" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(review).toBeVisible();
+  mode("changed");
+  await review.getByRole("button", { name: /^Забронировать · / }).click();
+  await expect(page.getByText("Цена изменилась")).toBeVisible();
+  await button(page, "Проверить бронь").click();
+  await expect(review.getByText(money(items.reduce((sum, item) => sum + item.priceMinor, 0)), { exact: true }).last()).toBeVisible();
+  await review.getByRole("button", { name: /^Забронировать · / }).click();
+  await expect.poll(() => orders.length).toBe(2);
+  expect(orders[0].body.items).not.toEqual(orders[1].body.items);
+});
+
+test("lost response retries the identical operation key and snapshot", async ({ page, browserName }) => {
+  const { orders, mode } = await mockCart(page, browserName, 1);
+  mode("lost");
+  await page.goto("/#/selection");
+  await button(page, /^Забронировать · /).click();
+  await expect(button(page, "Повторить отправку")).toBeVisible();
+  await button(page, "Повторить отправку").click();
+  await expect.poll(() => orders.length).toBe(2);
+  expect(orders[0].key).toBeTruthy();
+  expect(orders[1]).toEqual(orders[0]);
+});
+
+test("a checkout availability conflict requires accepting the new composition", async ({ page, browserName }) => {
+  const { orders, mode } = await mockCart(page, browserName, 3);
+  mode("unavailable");
+  await page.goto("/#/selection");
+  await button(page, "Проверить бронь").click();
+  const review = page.getByRole("dialog", { name: "Проверьте бронь" });
+  await review.getByRole("button", { name: /^Забронировать · / }).click();
+  await expect(page.getByText("Вещь недоступна", { exact: true })).toBeVisible();
+  await button(page, /^Продолжить · /).click();
+  await button(page, "Проверить бронь").click();
+  await review.getByRole("button", { name: /^Забронировать · / }).click();
+  await expect.poll(() => orders.length).toBe(2);
+  expect(orders[1].body.items).toEqual([0, 2].map(index => expect.objectContaining({ id: "cart-item-" + index })));
+});
+
+test("partially cancelled orders show only remaining photos and count", async ({ page, browserName }) => {
+  const { items, unexpectedRequests } = await mockCart(page, browserName, 3);
+  await page.route("**/api/me/orders", route => route.fulfill({ json: { orders: [{
+    id: "partial-order", number: 1002, method: "PICKUP", status: "CHECKING",
+    createdAt: "2026-01-01T12:00:00Z", verifyBy: "2026-01-02T12:00:00Z", totalMinor: items[1].priceMinor + items[2].priceMinor,
+    lines: items.map((item, index) => ({
+      id: `line-${index}`, itemId: item.id, title: item.title, sku: item.sku,
+      priceMinor: item.priceMinor, attributes: item.attributes, media: item.media,
+      outcome: index === 0 ? "CANCELLED" : "RESERVED", checked: false,
+    })),
+  }] } }));
+  await page.goto("/#/orders");
+  const card = page.locator(".order-card");
+  await expect(card).toHaveCount(1);
+  await expect(card.getByText(/2 вещи/)).toBeVisible();
+  await expect(card.locator(".mini-strip img")).toHaveCount(2);
+  expect(unexpectedRequests).toEqual([]);
+});

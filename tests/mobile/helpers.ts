@@ -145,9 +145,11 @@ export async function installMobileMocks(page: Page, browserName: string) {
     else if (path === "/settings") result = { ...source.settings, acceptingOrders: true };
     else if (path === "/categories") result = categories;
     else if (path === "/catalog/options") result = options;
+    else if (path === "/catalog/count") result = { count: items.length };
     else if (path === "/catalog/availability") result = { availableIds: items.map((item) => item.id) };
     else if (path === "/catalog") result = { items, nextCursor: null };
     else if (path.startsWith("/items/")) result = items.find((item) => item.id === path.split("/")[2]);
+    else if (path === "/me/events" && request.method() === "GET" && url.searchParams.get("summary") === "1") result = { unread: false };
     else if (path === "/me/selection") {
       if (request.method() === "PUT") selection = request.postDataJSON().itemIds;
       result = { itemIds: selection, items: items.filter((item) => selection.includes(item.id)) };

@@ -1,0 +1,159 @@
+@import "./buyer-catalog.css";
+@import "./buyer-cart.css";
+
+@font-face {
+  font-family: "Luchok Inter";
+  src: url("/fonts/inter-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Luchok Inter";
+  src: url("/fonts/inter-cyrillic.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+/* Sheets in the shop menu and toasts are siblings of the route shell. */
+body:has(.buyer-shell) {
+  --ink: #331d17;
+  --muted: #79665c;
+  --mute: var(--muted);
+  --line: #e9dfd7;
+  --soft: #f6efe8;
+  --accent: #b8370a;
+  --peach: #fff0e3;
+  --cta: #3a2018;
+  --paper: #fffdfa;
+  --error: #ad3008;
+  --gutter: 17px;
+  --nav-height: 62px;
+  --field-height: 44px;
+  --field-padding: 11px;
+  --field-border: #c9b4ab;
+  --field-surface: var(--paper);
+  --field-focus: var(--accent);
+  --field-focus-ring: #b8370a18;
+  --field-selected: var(--peach);
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 15px/1.4 "Luchok Inter", system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.buyer-shell .app-header {
+  min-height: calc(58px + max(env(safe-area-inset-top),var(--tg-top)));
+  padding: max(env(safe-area-inset-top),var(--tg-top)) 11px 0;
+  background: var(--paper);
+}
+.buyer-shell .brand { margin-left: 6px; }
+.buyer-shell .brand img { width: 139px; }
+.buyer-shell .sub-header .brand { position: absolute; left: 50%; margin: 0; transform: translateX(-50%); }
+.buyer-shell .search-bell { margin-left: auto; }
+.buyer-shell svg { stroke-width: 1.55; }
+.buyer-shell .page:not(.cart-page) { padding: 14px var(--gutter) 16px; }
+.buyer-shell .page.catalog-page { padding-top: 0; }
+.buyer-shell .page.cart-page { padding-top: 14px; }
+.buyer-shell .cart-info .defect-notice summary::after, .buyer-shell .cart-comment summary::after {
+  content: ""; width: 8px; height: 8px; border-right: 1.5px solid; border-bottom: 1.5px solid;
+  margin: 0 4px 4px 0; transform: rotate(45deg);
+}
+.buyer-shell :is(.cart-info .defect-notice,.cart-comment)[open] summary::after { transform: rotate(225deg); }
+.buyer-shell .purchase-defect .text-link { min-height: 30px; font-size: 14px; }
+.buyer-shell .cart-info .defect-notice summary { padding-right: 4px; }
+.buyer-shell .item-page .defect-notice { padding: 8px 12px; margin-top: 12px; }
+.buyer-shell h1 { line-height: 1.18; font-size: 28px; letter-spacing: -.75px; margin-bottom: 14px; }
+.buyer-shell h2 { line-height: 1.25; font-size: 21px; font-weight: 670; letter-spacing: -.45px; }
+.buyer-shell h3 { line-height: 1.32; font-size: 17px; font-weight: 650; letter-spacing: -.2px; }
+.buyer-shell :is(strong,b) { font-weight: 620; }
+.buyer-shell :is(.muted,.small-text) { color: var(--muted); }
+.buyer-shell .muted { font-size: 14px; }
+.buyer-shell .small-text { font-size: 13px; }
+body:has(.buyer-shell) :focus-visible { outline-color: var(--accent); outline-offset: -2px; }
+body:has(.buyer-shell) :is(input,textarea,select) { accent-color: var(--accent); }
+body:has(.buyer-shell) input.field-control { padding-block: 9px; }
+body:has(.buyer-shell) .button {
+  min-height: 48px;
+  border-radius: 15px;
+  padding: 12px;
+  background: var(--cta);
+  color: var(--paper);
+  font-weight: 650;
+}
+body:has(.buyer-shell) .button.secondary { background: var(--paper); color: var(--ink); border-color: var(--field-border); }
+body:has(.buyer-shell) :is(.button.ghost,.text-link,a:not(.button)) { color: var(--accent); background: transparent; }
+body:has(.buyer-shell) .button.ghost { padding-block: 7px; min-height: 40px; }
+body:has(.buyer-shell) .button.danger { color: var(--error); background: var(--peach); }
+body:has(.buyer-shell) .sheet { background: var(--paper); padding-inline: var(--gutter); }
+body:has(.buyer-shell) .sheet-header { padding: 8px 0; background: var(--paper); }
+body:has(.buyer-shell) .sheet-header h2 { font-size: 21px; margin: 0; }
+body:has(.buyer-shell) .sheet-backdrop { background: #31180760; }
+body:has(.buyer-shell) .toast {
+  background: var(--cta);
+  color: var(--paper);
+  pointer-events: none;
+}
+body:has(.buyer-shell :is(.cart-dock, .purchase-bar)) .toast {
+  bottom: calc(var(--app-bottom-offset) + var(--bottom-nav-space) + 144px);
+}
+.buyer-shell .bottom-nav {
+  min-height: var(--nav-height);
+  padding: 8px 4px calc(9px + max(env(safe-area-inset-bottom),var(--tg-bottom)));
+  background: var(--paper);
+  border-color: var(--line);
+}
+.buyer-shell .bottom-nav > button { font-size: 12px; font-weight: 500; min-height: 44px; line-height: 1.2; }
+.buyer-shell .bottom-nav > button.active { color: var(--accent); font-weight: 650; }
+.buyer-shell .nav-icon svg { display: block; }
+.buyer-shell .unread-dot {
+  position: absolute;
+  top: -2px;
+  right: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--paper);
+  background: var(--accent);
+}
+.buyer-shell .count-badge { background: var(--accent); font-size: 11px; }
+.buyer-shell .icon-button:hover { background: var(--soft); }
+.buyer-shell .defect-notice { color: var(--accent); background: transparent; border: 0; padding: 0; font-size: 14px; margin: 2px 0; }
+.buyer-shell .defect-notice summary { cursor: pointer; padding: 5px 0; font-weight: 550; }
+.buyer-shell .defect-notice p { color: var(--ink); }
+.buyer-shell .notice, .buyer-shell .usage-choice { border-color: var(--line); background: var(--peach); color: var(--ink); }
+.buyer-shell .search-editor, .buyer-shell .query-line { background: var(--paper); }
+.buyer-shell .saved-box { border-radius: 15px; }
+.buyer-shell .search-intro { background: var(--peach); border-radius: 15px; }
+.buyer-shell .orders-page .section-heading { margin-top: 0; }
+.buyer-shell .orders-page h1 { margin: 0; }
+.buyer-shell .orders-page .segmented {
+  display: flex; gap: 16px; padding: 0; margin: 0;
+  background: none; border-radius: 0; border-bottom: 1px solid var(--line);
+}
+.buyer-shell .orders-page .segmented button {
+  flex: none; padding: 0; font-size: 14px; min-height: 42px; border-radius: 0; box-shadow: none;
+  background: transparent; color: var(--ink); border-bottom: 2px solid transparent;
+}
+.buyer-shell .orders-page .segmented .selected { color: var(--accent); border-color: var(--accent); }
+.buyer-shell .orders-page .order-list { gap: 0; }
+.buyer-shell .order-list .order-card {
+  display: grid; text-align: left; width: 100%; min-width: 0; padding: 18px 0; gap: 6px;
+  background: transparent; box-shadow: none; border: 0; border-radius: 0; border-bottom: 1px solid var(--line);
+}
+.buyer-shell .order-card p { margin: 0; }
+.buyer-shell .order-card .order-card-header { display: flex; justify-content: space-between; align-items: baseline; margin: 0; gap: 8px; }
+.buyer-shell .order-card .order-card-header strong { font-size: 15px; }
+.buyer-shell .order-card .order-state { display: flex; justify-content: space-between; font-weight: 600; }
+.buyer-shell .order-card .deadline { color: var(--accent); font-size: 13px; }
+@media (min-width: 760px) {
+  .buyer-shell .app-header, .buyer-shell .catalog-page { padding-inline: 30px; }
+  .buyer-shell .brand { margin: 0; }
+  .buyer-shell .bottom-nav { padding-inline: max(8px,calc((min(100vw,1100px) - 650px)/2)); }
+}
+@media (max-height: 520px) {
+  .buyer-shell .app-header { min-height: 46px; }
+  .buyer-shell .bottom-nav { min-height: 42px; padding-block: 3px; }
+  .buyer-shell .bottom-nav > button { min-height: 36px; gap: 1px; }
+  body:has(.buyer-shell) .button { min-height: 40px; padding-block: 8px; }
+  body:has(.buyer-shell) .sheet-header { padding-block: 3px; }
+}

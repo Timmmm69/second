@@ -134,6 +134,27 @@ test("catalog pagination/filters and staff visibility use one item and one media
   assert.ok(!options.json().brand.includes(marker + "-hidden"));
 });
 
+test("public catalog count uses the full matching set without loading media", async (t) => {
+  const spy = t.mock.method(pool, "query");
+  const count = async (query: string) => {
+    spy.mock.resetCalls();
+    const response = await app.inject(`/api/catalog/count?${query}`);
+    assert.equal(response.statusCode, 200, response.body);
+    assert.ok(!spy.mock.calls.some(call => String(call.arguments[0]).includes("media_assets")));
+    return response.json();
+  };
+  assert.deepEqual(await count(`q=${marker}&limit=16&sort=price_asc`), { count: 41 });
+  assert.deepEqual(await count(`q=${marker}&category=accessories&minPrice=200&maxPrice=300`), { count: 2 });
+  assert.deepEqual(await count(`ids=${[itemIds[0], itemIds[41]].join(",")}`), { count: 1 });
+  for (const query of ["minPrice=-1", "minPrice=300&maxPrice=200", "criteria=%7Binvalid", "ids=invalid"]) {
+    const list = await app.inject(`/api/catalog?${query}`);
+    const total = await app.inject(`/api/catalog/count?${query}`);
+    assert.equal(list.statusCode, 422);
+    assert.equal(total.statusCode, 422);
+  }
+  assert.equal((await app.inject("/api/staff/items")).statusCode, 401);
+});
+
 test("staff can reach records beyond the first 300 and request just their covers", async () => {
   const extra = randomUUID();
   await pool.query(`INSERT INTO items(sku,title,category,price_minor,created_at)

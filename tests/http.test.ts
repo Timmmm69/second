@@ -325,6 +325,14 @@ test("T25/T35 upload signature decode, EXIF stripped variants, retry dedup and p
     payload: { version: row.version, checked: true },
   });
   assert.equal(pub.statusCode, 200, pub.body);
+  const markDefect = (cookie: string) => app.inject({
+    method: "PATCH", url: `/api/staff/media/${asset.id}`,
+    headers: headers(cookie), payload: { role: "DEFECT" },
+  });
+  assert.equal((await markDefect(buyer)).statusCode, 403);
+  assert.equal((await markDefect(staff)).statusCode, 200);
+  const detail = await app.inject(`/api/items/${i.id}`);
+  assert.equal(detail.json().media.find((m: { id: string }) => m.id === asset.id).role, "DEFECT");
   const publicPhoto = await app.inject(`/media/${asset.id}/480`);
   assert.equal(publicPhoto.statusCode, 200);
   assert.equal(publicPhoto.headers["cache-control"], "public, max-age=15");
@@ -508,6 +516,12 @@ test("B07/B10 server draft encryption, selection persistence, phone request webh
     payload: { itemIds: [i.id] },
   });
   assert.equal(r.statusCode, 200, r.body);
+  const stale = await app.inject({
+    method: "PUT", url: "/api/me/selection", headers: headers(buyer),
+    payload: { itemIds: [], expected: [] },
+  });
+  assert.equal(stale.statusCode, 409);
+  assert.equal(stale.json().code, "SELECTION_CHANGED");
   assert.equal(
     (
       await app.inject({ url: "/api/me/selection", headers: { cookie: buyer } })
@@ -1119,5 +1133,57 @@ test("private session hashes and media processing pixel limits", async () => {
     await assert.rejects(() => processPhoto(Buffer.from("fake"), dir));
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("event summary exposes only unread state for the current user and latest 200 events", async () => {
+  const ids: string[] = [];
+  const cookies: string[] = [];
+  try {
+    for (let i = 0; i < 2; i++) {
+      const user = (await pool.query(
+        "INSERT INTO users(telegram_id) VALUES($1) RETURNING id",
+        [20_000_000_000 + randomBytes(4).readUInt32BE()],
+      )).rows[0];
+      ids.push(user.id);
+      const token = randomBytes(32).toString("hex");
+      await pool.query(
+        "INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')",
+        [digest(token), user.id],
+      );
+      cookies.push("session=" + token);
+    }
+    const event = (await pool.query(
+      "INSERT INTO user_events(user_id,type,message) VALUES($1,'TEST','private message') RETURNING id", [ids[0]],
+    )).rows[0];
+    const summary = async (cookie: string) => {
+      const response = await app.inject({ url: "/api/me/events?summary=1", headers: { cookie } });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json();
+    };
+    const read = async (cookie: string) => {
+      const response = await app.inject({ method: "POST", url: `/api/me/events/${event.id}/read`, headers: headers(cookie) });
+      assert.equal(response.statusCode, 200, response.body);
+    };
+    assert.equal((await app.inject("/api/me/events?summary=1")).statusCode, 401);
+    assert.deepEqual(await summary(cookies[0]), { unread: true });
+    assert.deepEqual(await summary(cookies[1]), { unread: false });
+    await read(cookies[1]);
+    assert.deepEqual(await summary(cookies[0]), { unread: true });
+    await read(cookies[0]);
+    assert.deepEqual(await summary(cookies[0]), { unread: false });
+    await pool.query(
+      "UPDATE user_events SET read_at=NULL,created_at=now()-interval '1 day' WHERE id=$1", [event.id],
+    );
+    await pool.query(
+      "INSERT INTO user_events(user_id,type,message,read_at,created_at) SELECT $1,'TEST','private',now(),now() FROM generate_series(1,200)", [ids[0]],
+    );
+    assert.deepEqual(await summary(cookies[0]), { unread: false });
+  } finally {
+    for (const id of ids) {
+      await pool.query("DELETE FROM user_events WHERE user_id=$1", [id]);
+      await pool.query("DELETE FROM sessions WHERE user_id=$1", [id]);
+      await pool.query("DELETE FROM users WHERE id=$1", [id]);
+    }
   }
 });

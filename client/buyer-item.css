@@ -1,0 +1,254 @@
+.buyer-shell .item-page {
+  color: var(--ink);
+  padding-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+.buyer-shell .item-page .item-layout {
+  align-items: start;
+  gap: 15px;
+}
+.buyer-shell .item-page .item-layout > * {
+  min-width: 0;
+}
+.buyer-shell .item-page .gallery-cover {
+  position: relative;
+  width: 100%;
+  border-radius: 0;
+  background: var(--soft);
+}
+.buyer-shell .item-page .gallery-cover .photo-wrap {
+  aspect-ratio: 1;
+  width: 100%;
+  max-height: clamp(240px, 100dvh - 300px, 580px);
+  overflow: hidden;
+  border-radius: 0;
+  background: var(--soft);
+}
+.buyer-shell .item-page .gallery-cover .photo-wrap img {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+  object-fit: contain;
+}
+.buyer-shell .item-page .gallery-cover .photo-placeholder {
+  aspect-ratio: 3.5;
+  border-radius: 0;
+  background: var(--soft);
+  color: var(--muted);
+}
+.buyer-shell .item-page .cover-open {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+.buyer-shell .item-page .gallery-cover .photo-retry {
+  position: relative;
+  z-index: 2;
+}
+.buyer-shell .item-page .photo-counter {
+  z-index: 2;
+  pointer-events: none;
+  background: #201a14ad;
+  color: white;
+  font-size: 13px;
+  padding: 5px 9px;
+  font-weight: 500;
+}
+.buyer-shell .item-page .photo-thumbs {
+  display: flex;
+  gap: 8px;
+  padding: 10px 0 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.buyer-shell .item-page .photo-thumbs > button {
+  width: 55px;
+  height: 55px;
+  min-width: 55px;
+  padding: 2px;
+  flex: none;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+}
+.buyer-shell .item-page .photo-thumbs > button.selected {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.buyer-shell .item-page .thumb-picture {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--soft);
+}
+.buyer-shell .item-page .thumb-picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.buyer-shell .item-page .item-details {
+  min-width: 0;
+  padding-top: 0;
+}
+.buyer-shell .item-page .item-details h1 {
+  margin: 0 0 8px;
+  font-size: clamp(23px, 5.7vw, 30px);
+  line-height: 1.2;
+  letter-spacing: -.035em;
+}
+.buyer-shell .item-page .item-price {
+  font-size: 22px;
+  line-height: 1.25;
+  margin: 8px 0;
+}
+.buyer-shell .item-page .item-facts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.buyer-shell .item-page .item-facts .text-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  color: var(--accent);
+}
+.buyer-shell .item-page .defect-notice {
+  background: var(--peach);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.buyer-shell .item-page .item-social-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.buyer-shell .item-page .item-social-actions > small {
+  flex: 1 0 100%;
+  color: var(--muted);
+}
+.buyer-shell .item-page .detail-section {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding: 15px 0;
+}
+.buyer-shell .item-page .detail-section h2,
+.buyer-shell .item-page .item-specifications summary {
+  font-size: 18px;
+  font-weight: 650;
+  margin: 0;
+}
+.buyer-shell .item-page .detail-section p {
+  margin: 8px 0 0;
+  line-height: 1.48;
+  white-space: pre-wrap;
+}
+.buyer-shell .item-page .item-specifications {
+  border-block: 1px solid var(--line);
+  padding: 12px 0;
+}
+.buyer-shell .item-page .item-specifications summary {
+  cursor: pointer;
+  min-height: 32px;
+}
+.buyer-shell .item-page .details-list {
+  margin: 8px 0 0;
+}
+.buyer-shell .item-page .details-list > div {
+  border-bottom-color: var(--line);
+  padding: 7px 0;
+  gap: 12px;
+}
+.buyer-shell .item-page .details-list dt {
+  color: var(--muted);
+}
+.buyer-shell .item-page #buyer-item-measurements {
+  scroll-margin-top: 68px;
+}
+.buyer-shell .item-page .purchase-defect {
+  padding: 0 0 4px;
+  text-align: center;
+  color: var(--accent);
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.buyer-shell .item-page .item-cta {
+  border-color: var(--line);
+  gap: 10px;
+}
+.buyer-shell .item-page .purchase-bar {
+  background: var(--paper);
+  border-color: var(--line);
+}
+.buyer-shell .item-page .gallery-view {
+  width: min(100%, 54dvh);
+  max-height: none;
+  aspect-ratio: 1;
+  margin: 0 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--soft);
+  border-radius: 12px;
+}
+.buyer-shell .item-page .gallery-view[data-zoomed] {
+  cursor: grab;
+}
+.buyer-shell .item-page .gallery-view[data-zoomed]:active {
+  cursor: grabbing;
+}
+.buyer-shell .item-page .gallery-image {
+  aspect-ratio: 1;
+  user-select: none;
+}
+.buyer-shell .item-page .gallery-image .photo-wrap {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: var(--soft);
+}
+.buyer-shell .item-page .gallery-image .photo-wrap img {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+.buyer-shell .item-page .gallery-controls label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 8px;
+  color: var(--muted);
+}
+.buyer-shell .item-page .gallery-controls input {
+  accent-color: var(--accent);
+  min-width: 48px;
+  flex: 1;
+}
+.buyer-shell .item-page .gallery-controls output {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+@media (min-width: 900px) {
+  .buyer-shell .item-page .item-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 32px;
+  }
+}
