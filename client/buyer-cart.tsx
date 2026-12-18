@@ -20,6 +20,13 @@ type CheckoutOperation = {
   settingsVersion: number;
 };
 
+type RecipientProfile = { version: number; enabled: boolean; recipient: Partial<Draft> | null };
+const contactLabels = {
+  phone: "Телефон", fullName: "Получатель", city: "Город", office: "Отделение",
+  officeAddress: "Адрес отделения", postalCode: "Индекс",
+};
+const contactFields = Object.keys(contactLabels) as (keyof typeof contactLabels)[];
+
 export function MiniPhotos({ items }: { items: Pick<Item, "media" | "title">[] }) {
   return <span className="mini-strip" aria-hidden="true">
     {items.slice(0, 4).map((item, index) =>
@@ -68,6 +75,7 @@ function Checkout({ reset }: { reset: () => void }) {
   const { draft, loaded } = draftState;
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [profile, setProfile] = useState<RecipientProfile>();
   const [attempted, setAttempted] = useState(false);
   const [pending, setPending] = useState<CheckoutOperation | string | null>(() => readLocal(operationStorage, null));
   const [expanded, setExpanded] = useState(() => Boolean(history.state?.cartExpanded));
@@ -81,6 +89,7 @@ function Checkout({ reset }: { reset: () => void }) {
   const [savedCarrier, setSavedCarrier] = useState(draft.method);
   const submitting = useRef(false);
   const contactVersion = useRef(0);
+  const releasingLease = useRef<string | null>(null);
   const restored = useRef(false);
   const check = async () => {
     setChecking(true);
@@ -125,9 +134,12 @@ function Checkout({ reset }: { reset: () => void }) {
     session.load().catch(setError);
     const oldLease = readLocal<{ id: string } | null>(leaseStorage, null);
     const oldOperation = readLocal<CheckoutOperation | string | null>(operationStorage, null);
-    if (oldLease && !oldOperation)
+    if (oldLease && !oldOperation && releasingLease.current !== oldLease.id) {
+      releasingLease.current = oldLease.id;
       api(`/checkout/leases/${oldLease.id}`, { method: "DELETE" })
-        .then(() => saveLocal(leaseStorage, null)).catch(setError);
+        .then(() => saveLocal(leaseStorage, null))
+        .catch(setError).finally(() => { releasingLease.current = null; });
+    }
     return () => { session.flush().catch(() => {}); };
   }, [user?.id, demo, session, leaseStorage, operationStorage]);
 
@@ -162,6 +174,8 @@ function Checkout({ reset }: { reset: () => void }) {
   const pickup = method === "PICKUP";
   const quick = pickup && available.length === 1;
   const locked = Boolean(pending || busy || draftState.clearing || checking || readError);
+  const draftError = error || draftState.error;
+  const needsReload = draftError instanceof ApiError && ["DRAFT_CLOSED", "DRAFT_STALE", "PROFILE_CHANGED", "RECIPIENT_CHANGED"].includes(draftError.code);
   const checkoutReady = Boolean(!checking && !readError && user && loaded && settings?.acceptingOrders && selection.length && !unavailable && !offline);
   useEffect(() => { if (checkoutReady) track("checkout_started"); }, [checkoutReady, track]);
   const recordPending = (operation: CheckoutOperation | string | null) => {
@@ -198,6 +212,7 @@ function Checkout({ reset }: { reset: () => void }) {
           if (oldLease) await api(`/checkout/leases/${oldLease.id}`, { method: "DELETE" });
           saveLocal(leaseStorage, null);
           recordPending(null);
+          setError(null);
           await refreshSelection();
         } catch (releaseError) { setError(releaseError); }
       }
@@ -208,7 +223,7 @@ function Checkout({ reset }: { reset: () => void }) {
   };
   const submit = async (retry?: CheckoutOperation, confirmed = false) => {
     if (submitting.current || offline) return;
-    if (!retry && (locked || !loaded || !settings?.acceptingOrders || !selection.length || unavailable)) return;
+    if (!retry && (locked || needsReload || !loaded || !settings?.acceptingOrders || !selection.length || unavailable)) return;
     setAttempted(true);
     contactVersion.current++;
     const current = session.snapshot().draft;
@@ -284,8 +299,45 @@ function Checkout({ reset }: { reset: () => void }) {
     <button type="button" onClick={() => setRules(true)}>правила магазина и условия обработки данных</button>.
   </p>;
   const more = <button className="text-link cart-more" onClick={() => go("/catalog")}>Продолжить выбирать</button>;
-  const draftError = error || draftState.error;
-  const needsReload = draftError instanceof ApiError && ["DRAFT_CLOSED", "PROFILE_CHANGED", "RECIPIENT_CHANGED"].includes(draftError.code);
+  const reloadContacts = async () => {
+    if (!(draftError instanceof ApiError) || draftError.code !== "PROFILE_CHANGED") {
+      session.finish();
+      reset();
+      return;
+    }
+    setBusy(true);
+    try {
+      const latest = await api<RecipientProfile>("/me/recipient-profile");
+      if (latest.enabled && latest.recipient) setProfile(latest);
+      else { session.finish(); reset(); }
+    } catch {
+      toast("Не удалось загрузить контакты. Попробуйте ещё раз.");
+    } finally { setBusy(false); }
+  };
+  const applyContacts = async (useSaved: boolean) => {
+    if (!profile || busy) return;
+    setBusy(true);
+    session.finish();
+    const fresh = getDraftSession(account, api);
+    try {
+      await fresh.load();
+      if (fresh.snapshot().recipientVersion !== profile.version) {
+        toast("Контакты снова изменились. Проверьте форму.");
+        return;
+      }
+      const patch: Partial<Draft> = {};
+      if (useSaved) for (const key of contactFields) {
+        if (key === "phone" || !pickup) {
+          const sameCarrier = !profile.recipient?.method || profile.recipient.method === method;
+          patch[key] = !sameCarrier && ["office", "officeAddress", "postalCode"].includes(key)
+            ? "" : profile.recipient?.[key] || "";
+        }
+      }
+      fresh.update({ ...draft, ...patch });
+    } catch {
+      toast("Не удалось обновить форму. Проверьте соединение.");
+    } finally { reset(); }
+  };
   const canEdit = Boolean((user || demo) && loaded && !pending);
   const guest = !user && !demo;
   return <div className="page narrow cart-page">
@@ -293,7 +345,7 @@ function Checkout({ reset }: { reset: () => void }) {
     <div ref={errorArea}>
       <ErrorBox error={readError} retry={check} />
       <ErrorBox error={draftError} />
-      {needsReload && <Button secondary onClick={() => { session.finish(); reset(); }}>Загрузить актуальные данные</Button>}
+      {needsReload && <Button disabled={busy} secondary onClick={reloadContacts}>Загрузить актуальные данные</Button>}
       {draftState.status === "failed" && !needsReload && <Button secondary onClick={() => {
         setError(null);
         (loaded ? session.flush() : session.load()).catch(setError);
@@ -340,7 +392,7 @@ function Checkout({ reset }: { reset: () => void }) {
           event.preventDefault();
           if (!unavailable) void submit();
         }}>
-          <fieldset className="checkout-fields" disabled={locked}>
+          <fieldset className="checkout-fields" disabled={locked || needsReload}>
             <legend className="sr-only">Способ получения и контакты</legend>
             {carriers.length > 0 ? <div className="cart-tabs">
               <button type="button" aria-pressed={pickup} onClick={() => switchMethod("PICKUP")}>Примерка</button>
@@ -406,7 +458,7 @@ function Checkout({ reset }: { reset: () => void }) {
           {quick && !unavailable && canEdit ? terms : sum}
           {unavailable ? <Button disabled={locked || offline} onClick={() => change(available.map(item => item.id))}>
             Продолжить · {itemCount(available.length)}
-          </Button> : <Button disabled={locked || offline || !settings?.acceptingOrders || (!guest && !canEdit)}
+          </Button> : <Button disabled={locked || needsReload || offline || !settings?.acceptingOrders || (!guest && !canEdit)}
             onClick={() => { if (!guest || authenticated()) void submit(); }}>
             {busy ? "Подождите…" : guest ? "Перейти к оформлению" : quick ? "Забронировать · " + total :
               pickup ? "Проверить бронь" : "Проверить заявку"}
@@ -435,8 +487,19 @@ function Checkout({ reset }: { reset: () => void }) {
         <Button ghost onClick={() => setReview(false)}>Изменить</Button>
       </div>
     </Sheet>}
+    {profile && <Sheet title="Проверьте контакты" onClose={() => setProfile(undefined)}>
+      <p>Сохранённые данные изменились на другом устройстве. Выберите данные для этой заявки.</p>
+      {contactFields.filter(key => (!pickup || key === "phone") && (draft[key] || profile.recipient?.[key])).map(key =>
+        <p key={key}><strong>{contactLabels[key]}</strong><br />
+          В форме: {draft[key] || "не указано"}<br />Сохранено: {profile.recipient?.[key] || "не указано"}
+        </p>)}
+      {!pickup && profile.recipient?.method && profile.recipient.method !== method &&
+        <p>Служба доставки отличается. Укажите отделение заново, если выберете сохранённые данные.</p>}
+      <Button disabled={busy} onClick={() => applyContacts(true)}>Использовать сохранённые</Button>
+      <Button disabled={busy} secondary onClick={() => applyContacts(false)}>Оставить введённые</Button>
+    </Sheet>}
     {rules && <Sheet title="Правила магазина" onClose={() => setRules(false)}>
-      <StoreDocuments />
+      <StoreDocuments carrier={method} />
     </Sheet>}
     {alternatives && <Sheet title={alternatives.title} onClose={() => setAlternatives(undefined)}>
       <Unavailable item={alternatives} />

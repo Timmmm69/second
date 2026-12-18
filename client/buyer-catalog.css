@@ -38,6 +38,7 @@
 .buyer-shell .sort-choice { width: 100%; display: flex; justify-content: space-between; min-height: 48px; align-items: center; }
 .buyer-shell .sort-choice[aria-pressed=true] { color: var(--accent); font-weight: 600; }
 .buyer-shell :is(.product-grid,.skeleton-grid) { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px 12px; }
+.buyer-shell .catalog-page > .product-grid { overflow-anchor: none; }
 .buyer-shell .product-grid > :not(.product-card) { grid-column: 1 / -1; }
 .buyer-shell .catalog-photo :is(.photo-wrap,.photo-placeholder,.photo-wrap img) { aspect-ratio: 1; background: var(--soft); border-radius: 14px; }
 .buyer-shell .catalog-photo .photo-retry { min-height: 0; }

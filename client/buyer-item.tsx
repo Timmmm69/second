@@ -172,7 +172,7 @@ export function ItemPage({ id,fresh }: { id: string; fresh?:boolean }) {
     setBusy(true);
     setActionError(null);
     try {
-      await setSelection([...selectionIds, id]);
+      await setSelection(current => [...current, id]);
       tapFeedback("success");
       toast("Вещь в корзине");
     } catch (e) {

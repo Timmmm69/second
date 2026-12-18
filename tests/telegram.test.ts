@@ -116,11 +116,22 @@ test("photo fallback occurs only after Telegram confirms rejection", async t => 
   assert.deepEqual(calls, ["sendPhoto"]);
 });
 
-test("configuration preview and unconfirmed apply make zero Telegram requests", async t => {
+test("12.01 bot profile, seven commands and catalog menu in configuration preview and unconfirmed apply make zero Telegram requests", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected request"); });
   const log = t.mock.method(console, "log", () => {});
   await configureTelegram([], { APP_ORIGIN: origin });
-  assert.match(log.mock.calls[0].arguments[0], /setMyCommands/);
+  const { planned } = JSON.parse(log.mock.calls[0].arguments[0]);
+  const command = (method: string) => planned.find((entry: { method: string }) => entry.method === method);
+  assert.equal(command("setMyName").body.name, "Лучок");
+  assert.match(command("setMyShortDescription").body.short_description, /Минске/);
+  assert.match(command("setMyDescription").body.description, /примерить/);
+  const { commands } = command("setMyCommands").body;
+  assert.deepEqual(commands.map((c: { command: string }) => c.command),
+    ["start", "orders", "support", "notifications", "find", "searches", "help"]);
+  const menu = command("setChatMenuButton");
+  assert.equal(menu.type, "web_app");
+  assert.equal(menu.web_app.url, origin);
+  assert.equal(resolveLaunch(new URL(menu.web_app.url)).path, "/catalog");
   assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]).planned[0].allowed_updates,
     ["message", "my_chat_member", "channel_post", "callback_query"]);
   await assert.rejects(configureTelegram(["--apply"], { APP_ORIGIN: origin }), /подтвердите точный домен/);

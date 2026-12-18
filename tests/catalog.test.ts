@@ -215,7 +215,7 @@ test("centimeter and combined sizes appear in catalog options and match filters"
   }
 });
 
-test("multiple categories and audience filtering respect unisex expansion", async () => {
+test("2.03/2.04 multiple categories intersect with audience and unisex expansion", async () => {
   const samples = [
     [itemIds[0], "accessories", "Женское"],
     [itemIds[1], "accessories", "Унисекс"],
@@ -244,6 +244,34 @@ test("multiple categories and audience filtering respect unisex expansion", asyn
   );
   assert.deepEqual(await filtered("category=trousers&category=bags"), [itemIds[3], itemIds[4]]);
   assert.deepEqual(await filtered("audience=Детское&audience=Питомцы"), [itemIds[3], itemIds[4]]);
+  await pool.query("UPDATE items SET extra_categories=ARRAY['tops','bags'] WHERE id=$1", [itemIds[1]]);
+  assert.deepEqual(await filtered("category=bags&audience=Женское"), [itemIds[1]]);
+  assert.deepEqual(await filtered("category=accessories&category=tops&audience=Мужское"), [itemIds[1], itemIds[2]]);
+  assert.deepEqual(await filtered("category=tops&audience=Детское"), []);
+});
+
+test("2.11/2.16 live facets deduplicate labels, discard hidden stock and round-trip every size system", async () => {
+  const samples = [
+    ["W", "31", "W 31"], ["EU", "43", "43 (EU)"], ["US", "9", "9 (US)"],
+    [undefined, "48", "48 (старая маркировка)"], ["RU", "48", "48"], ["INT", "s / m", "S/M"],
+  ] as const;
+  for (const [index, [sizeSystem, sizeLabel]] of samples.entries()) {
+    await pool.query("UPDATE items SET attributes=$2 WHERE id=$1", [itemIds[index + 10], {
+      sizeSystem, sizeLabel, brand: index % 2 ? marker : marker.toUpperCase(),
+      color: index % 2 ? "#ABCDEF" : "abcdef",
+    }]);
+  }
+  await pool.query("UPDATE items SET attributes=$2 WHERE id=$1", [itemIds[41], { brand: marker + "-hidden" }]);
+  const options = (await app.inject("/api/catalog/options")).json();
+  assert.deepEqual(options.brand.map((b: string) => b.toLowerCase()).filter((b: string) => b.startsWith(marker)), [marker]);
+  assert.equal(options.color.some((c: string) => /^#?abcdef$/i.test(c)), false);
+  for (const [index, [, , label]] of samples.entries()) {
+    assert.ok(options.sizeLabel.includes(label), label);
+    const query = new URLSearchParams({ brand: marker, sizeLabel: label });
+    const r = await app.inject("/api/catalog?" + query);
+    assert.equal(r.statusCode, 200, r.body);
+    assert.deepEqual(r.json().items.map((i: { id: string }) => i.id), [itemIds[index + 10]], label);
+  }
 });
 
 test("description is editable and omitted from catalog lists; availability is batched", async (t) => {

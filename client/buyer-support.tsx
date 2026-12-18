@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { useApp } from "./context";
 import { Button, Copy, Field } from "./ui";
+import { storeHours } from "../shared/store-hours";
 import { openTelegram } from "./telegram";
 
 export default function Support() {
   const { settings, go, demo } = useApp();
+  const hours = settings?.calendar && storeHours(settings.calendar);
   const [orderNumber, setOrderNumber] = useState("");
   return (
     <div className="page narrow">
@@ -12,7 +14,7 @@ export default function Support() {
       <p className="lead">Поможем с вещами, получением и возвратом.</p>
       <section className="detail-section">
         <h2>Переписка в Telegram</h2>
-        {settings?.telegramUsername ? (
+        {settings?.telegramUsername && !demo ? (
           <>
             <p>Откроется личный чат с магазином. Если вопрос по заявке, укажите её номер.</p>
             <p className="muted">
@@ -25,6 +27,8 @@ export default function Support() {
         ) : (
           <>
             <p>Контакт магазина пока не указан.</p>
+            {settings?.address && <p>{settings.address}</p>}
+            {hours && <p>{hours.schedule} · {hours.status}</p>}
             <Button secondary onClick={() => go("/about")}>О магазине и условиях покупки</Button>
           </>
         )}
@@ -36,7 +40,7 @@ export default function Support() {
       />
       }
       {orderNumber && <Copy value={orderNumber} label="Скопировать номер" />}
-      {settings?.phone && settings.phoneIsTest === false && settings.phone.replace(/\D/g, "") !== "375337777777" && (
+      {!demo && settings?.phone && settings.phoneIsTest === false && settings.phone.replace(/\D/g, "") !== "375337777777" && (
         <a className="button secondary" href={`tel:${settings.phone}`}>
           Позвонить {settings.phone}
         </a>

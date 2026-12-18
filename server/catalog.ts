@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { productColor } from "../shared/catalog-attributes.js";
+import { productColor, productSize } from "../shared/catalog-attributes.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { rm } from "node:fs/promises";
@@ -190,13 +190,6 @@ function catalogFilters(query: unknown) {
     assert(+q.minPrice <= +q.maxPrice, 422, "FILTER", "Минимальная цена больше максимальной");
   return { q, criteria, idsFilter };
 }
-const catalogSize = `CASE
-  WHEN i.attributes->>'sizeSystem' = 'CM' AND btrim(i.attributes->>'sizeLabel') <> ''
-    THEN 'на ' || btrim(i.attributes->>'sizeLabel') || ' см'
-  WHEN i.attributes->>'sizeSystem' IN ('INT','RU')
-    THEN regexp_replace(btrim(i.attributes->>'sizeLabel'), '[[:space:]]*/[[:space:]]*', '/', 'g')
-  END`;
-
 export async function createDraft(c: PoolClient, actorId: string, b: z.infer<typeof draftInput>) {
   const extra = await itemCategories(c, b);
   const row = (await c.query(
@@ -217,15 +210,22 @@ export async function createDraft(c: PoolClient, actorId: string, b: z.infer<typ
 export async function registerCatalog(app: FastifyInstance) {
   registerSearches(app);
   app.get("/catalog/options", async () => {
-    const { rows: [options] } = await pool.query<Record<string, (string | null)[] | null>>(
+    const { rows: [options] } = await pool.query<{
+      brand: string[] | null; color: string[] | null; material: string[] | null; season: string[] | null;
+      sizes: { sizeLabel: string; sizeSystem?: string }[] | null;
+    }>(
       `SELECT array_agg(DISTINCT i.attributes->>'brand') AS brand,
               array_agg(DISTINCT i.attributes->>'color') AS color,
               array_agg(DISTINCT i.attributes->>'material') AS material,
               array_agg(DISTINCT i.attributes->>'season') AS season,
-              array_agg(DISTINCT ${catalogSize}) AS "sizeLabel"
+              jsonb_agg(DISTINCT jsonb_build_object(
+                'sizeSystem', i.attributes->>'sizeSystem', 'sizeLabel', i.attributes->>'sizeLabel'
+              )) FILTER (WHERE btrim(i.attributes->>'sizeLabel') <> '') AS sizes
          FROM searchable_items i`,
     );
-    return Object.fromEntries(Object.entries(options).map(([key, raw]) => {
+    const { sizes, ...attributes } = options;
+    const sizeLabel = sizes?.map(productSize);
+    return Object.fromEntries(Object.entries({ ...attributes, sizeLabel }).map(([key, raw]) => {
       const values = new Map<string, string>();
       for (const value of raw ?? []) {
         const label = key === "color" ? productColor(value) : value?.trim();

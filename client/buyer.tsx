@@ -4,7 +4,7 @@ import { Cart, MiniPhotos } from "./buyer-cart";
 import { catalogCriteria } from "../shared/search.js";
 import { Notice, Searches, SearchOffer } from "./searches";
 import { catalogAudiences, productColor, productSize } from "../shared/catalog-attributes.js";
-import { lazy, useCallback, useEffect, useId, useRef, useState, useMemo, type ReactNode, Fragment } from "react";
+import { lazy, useCallback, useEffect, useLayoutEffect, useId, useRef, useState, useMemo, type ReactNode, Fragment } from "react";
 import { SEARCH_DEBOUNCE_MS, shouldApplyCatalogSearch } from "./catalog-search";
 import { requestCatalog } from "./catalog-request";
 import { CatalogFilterAccordion, CatalogFilterSelect } from "./catalog-filters";
@@ -100,10 +100,12 @@ function readCatalogFilters(): CatalogFilters {
   }
   for (const [key] of catalogOptionFields) {
     const raw = saved[key];
-    if (key === "sizeLabel" && typeof saved.sizeSystem === "string" &&
-      saved.sizeSystem && !["RU", "INT"].includes(saved.sizeSystem)) continue;
     const values = (Array.isArray(raw) ? raw : [raw]).filter((value) => typeof value === "string")
-      .map((value) => key === "color" ? productColor(value) : value.trim()).filter(Boolean);
+      .map((value) => {
+        if (key === "sizeLabel" && typeof saved.sizeSystem === "string" && saved.sizeSystem && value.trim())
+          return productSize({ sizeSystem: saved.sizeSystem, sizeLabel: value });
+        return key === "color" ? productColor(value) : value.trim();
+      }).filter(Boolean);
     if (values.length) filters[key] = values;
   }
   return filters;
@@ -171,7 +173,6 @@ function Catalog() {
   const { authLoading, categories, go, selectionIds, setSelection, toast, settings, track } = useApp();
   const [rememberText, setRememberText] = useState(() => readLocal("rememberCatalogText", false));
   const [sorting, setSorting] = useState(false);
-  const [updating, setUpdating] = useState(false);
   const [filters, setFilters] = useState(readCatalogFilters),
     [q, setQ] = useState(filters.q || ""),
     [filterOpen, setFilterOpen] = useState(false),
@@ -243,16 +244,11 @@ function Catalog() {
   useEffect(() => {
     if (page) cacheCatalog(page);
   }, [page]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!items.length || scrollRestored.current) return;
-    const frame = requestAnimationFrame(() => {
-      scrollRestored.current = true;
-      window.scrollTo({
-        top: readLocal<number>("catalogScroll", 0),
-        behavior: "instant",
-      });
-    });
-    return () => cancelAnimationFrame(frame);
+    // Restore before paint. A later frame can overwrite the buyer's first scroll.
+    scrollRestored.current = true;
+    window.scrollTo({ top: readLocal<number>("catalogScroll", 0), behavior: "instant" });
   }, [items.length]);
   useEffect(() => {
     let frame: number | null = null;
@@ -444,7 +440,7 @@ function Catalog() {
         ))}
       </QuickRow>
       <div className="section-heading">
-        <h1>{hasConditions ? (more || loading ? "Результаты" : `Найдено · ${items.length}`) :
+        <h1>{hasConditions ? (more || loading || error ? "Результаты" : `Найдено · ${items.length}`) :
           sorts.find(option => option.value === filters.sort)?.label}</h1>
         {hasConditions && <button className="text-link" onClick={clearSearch}>Сбросить</button>}
         <button className="icon-button" aria-label="Сортировка" onClick={() => setSorting(true)}>
@@ -472,7 +468,7 @@ function Catalog() {
         <ErrorBox error={error} retry={() => setRefresh((v) => v + 1)} />
       )}
       <p className="sr-only" aria-live="polite">
-        {loading ? "Ищем вещи" : `Показано вещей: ${items.length}`}
+        {loading ? "Ищем вещи" : error ? "" : `Показано вещей: ${items.length}`}
       </p>
       {!items.length && offer}
       {loading && !items.length ? (
@@ -489,17 +485,14 @@ function Catalog() {
             <Fragment key={item.id}><CatalogProductCard item={item} categoryName={(item.categories ?? [item.category]).slice(0, 2)
               .map(id => categories.find(c => c.id === id)?.name).filter(Boolean).join(" · ")}
               priority={i < 2} loadPhoto={i < 2 || nearbyPhotos.has(item.id)}
-              selectionDisabled={authLoading || updating}
+              selectionDisabled={authLoading}
               onOpen={() => go(`/items/${item.id}`)}
               selected={selectionIds.includes(item.id)}
-              onToggle={() => {
-                setUpdating(true);
+              onToggle={async () => {
                 const chosen = selectionIds.includes(item.id);
-                setSelection(chosen ? selectionIds.filter((id) => id !== item.id) : [...selectionIds, item.id])
-                  .then(() => {
-                    tapFeedback("success");
-                    toast(chosen ? "Вещь убрана из корзины" : "В корзине. Закрепим при оформлении.");
-                  }).catch(setError).finally(() => setUpdating(false));
+                await setSelection(current => chosen ? current.filter(id => id !== item.id) : [...current, item.id]);
+                tapFeedback("success");
+                toast(chosen ? "Вещь убрана из корзины" : "В корзине. Закрепим при оформлении.");
               }} />
               {i === Math.min(1, items.length - 1) && offer}
             </Fragment>
@@ -528,7 +521,7 @@ function Catalog() {
           title="Фильтры и сортировка"
           onClose={() => setFilterOpen(false)}
         >
-          <CatalogFilterAccordion>
+          <CatalogFilterAccordion initialOpen="catalog-sizeLabel">
             <CatalogFilterSelect
               label="Сначала показывать"
               value={draft.sort || "random"}
@@ -574,6 +567,8 @@ function Catalog() {
             {catalogOptionFields.map(([key, label, searchPlaceholder]) => (
               <CatalogFilterSelect
                 key={key}
+                id={`catalog-${key}`}
+                loading={catalogOptions.loading}
                 label={label}
                 multiple
                 value={draft[key] ?? []}
@@ -620,8 +615,18 @@ function Catalog() {
 
 /** Catalogue image swipes reuse media from the current catalogue response. */
 function CatalogProductCard({ item, categoryName, priority, loadPhoto, onOpen, selected, selectionDisabled, onToggle }: {
-  item: Item; categoryName?: string; priority: boolean; loadPhoto: boolean; onOpen: () => void; selected: boolean; selectionDisabled: boolean; onToggle: () => void;
+  item: Item; categoryName?: string; priority: boolean; loadPhoto: boolean; onOpen: () => void; selected: boolean; selectionDisabled: boolean; onToggle: () => Promise<void>;
 }) {
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<unknown>();
+  const toggleSelection = async () => {
+    if (saving || selectionDisabled) return;
+    setSaving(true);
+    setSaveError(undefined);
+    try { await onToggle(); }
+    catch (e) { setSaveError(e); }
+    finally { setSaving(false); }
+  };
   const photos = item.media ?? [];
   const [photoIndex, setPhotoIndex] = useState(0);
   const [photoSelected, setPhotoSelected] = useState(false);
@@ -651,9 +656,9 @@ function CatalogProductCard({ item, categoryName, priority, loadPhoto, onOpen, s
           onClick={() => changePhoto(1)}><Icon name="next" size={15} /></button>
       </div>}
     <button className={`save-item ${selected ? "selected" : ""}`}
-      disabled={selectionDisabled}
+      disabled={selectionDisabled || saving} aria-busy={saving}
       aria-label={selected ? `Убрать ${item.title} из корзины` : `Добавить ${item.title} в корзину`}
-      onClick={onToggle}><Icon name={selected ? "check" : "bag"} size={18} /></button>
+      onClick={toggleSelection}><Icon name={selected ? "check" : "bag"} size={18} /></button>
     </div>
     <button className="product-link" onClick={onOpen}>
       <h2>{item.title}</h2>
@@ -661,6 +666,7 @@ function CatalogProductCard({ item, categoryName, priority, loadPhoto, onOpen, s
         {item.hasDefect && <span className="defect-badge"> · Есть дефект</span>}</p>
       <strong className="price">{money(item.priceMinor)}</strong>
     </button>
+    <ErrorBox error={saveError} retry={toggleSelection} />
   </article>;
 }
 

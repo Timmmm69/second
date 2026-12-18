@@ -161,6 +161,7 @@ export interface Order {
     closedAt?: string;
     decision?: string;
   }[];
+  changeDecision?: "approved" | "denied";
   cancelRequested?:
     | boolean
     | { type: string; lineIds?: string[]; recipient?: Record<string, string> };

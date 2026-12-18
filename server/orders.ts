@@ -1056,7 +1056,17 @@ export async function registerOrders(app: FastifyInstance) {
     tx(async (c) => {
       const o = await lockedOrder(c, id(r), actor(r));
       await expireOrder(c, o);
-      return readOrder(c, o.id, actor(r));
+      const order = await readOrder(c, o.id, actor(r));
+      if (actor(r).id !== o.user_id || o.method === "PICKUP" || o.cancel_requested) return order;
+      // A resolution may include a private staff note. Expose only the decision.
+      const decision = await c.query(
+        `SELECT details->'approved' AS approved FROM audit_events
+         WHERE entity_type='order' AND entity_id=$1 AND command='orders.change-request.resolve'
+         ORDER BY id DESC LIMIT 1`, [o.id],
+      );
+      const approved = decision.rows[0]?.approved;
+      return typeof approved === "boolean"
+        ? { ...order, changeDecision: approved ? "approved" : "denied" } : order;
     }),
   );
   app.post("/orders/:id/cancel", async (r) => {
@@ -1068,6 +1078,7 @@ export async function registerOrders(app: FastifyInstance) {
       const all = (await orderLines(c, o.id)).filter(
         (l) => l.outcome === "RESERVED",
       );
+      assert(!o.cancel_requested, 409, "CHANGE_PENDING", "Магазин уже рассматривает запрос на изменение");
       if (o.status === "AWAITING_CUSTOMER" && o.proposal?.packed && body.lineIds)
         assert(all.every(l => body.lineIds!.includes(l.id)), 409, "PROPOSAL_PENDING",
           "Сначала примите новый состав или отмените весь заказ");
@@ -1084,6 +1095,8 @@ export async function registerOrders(app: FastifyInstance) {
       assert(
         ![
           "HANDOVER",
+          "IN_FULFILLMENT",
+          "RETURNING",
           "FULFILLED",
           "CANCELLED",
           "EXPIRED",
@@ -1094,11 +1107,7 @@ export async function registerOrders(app: FastifyInstance) {
         "STAGE",
         "На этом этапе отмена недоступна. Свяжитесь с магазином",
       );
-      if (
-        ["PREPARING", "DISPATCH_READY", "IN_FULFILLMENT", "RETURNING"].includes(
-          o.status,
-        )
-      ) {
+      if (["PREPARING", "DISPATCH_READY"].includes(o.status)) {
         const requestedAt = (await now(c)).toISOString();
         await c.query(
           "UPDATE orders SET cancel_requested=$2,exception=true WHERE id=$1",
@@ -1136,6 +1145,7 @@ export async function registerOrders(app: FastifyInstance) {
       const o = await lockedOrder(c, id(r), actor(r));
       await expireOrder(c, o);
       expected(o, body.version);
+      assert(!o.cancel_requested, 409, "CHANGE_PENDING", "Магазин уже рассматривает запрос на изменение");
       assert(
         o.method !== "PICKUP",
         422,
@@ -1481,7 +1491,9 @@ export async function registerOrders(app: FastifyInstance) {
         "CARRIER_CANCEL_REQUIRED",
         "Сначала подтвердите отмену оформленной заявки у перевозчика",
       );
-      if (body.approve && o.cancel_requested.type === "CANCEL") {
+      // bump() refreshes the row, including the cleared request.
+      const requestType = o.cancel_requested.type;
+      if (body.approve && requestType === "CANCEL") {
         const lines = (await orderLines(c, o.id)).filter(
           (l) =>
             o.cancel_requested.lineIds.includes(l.id) &&
@@ -1511,7 +1523,7 @@ export async function registerOrders(app: FastifyInstance) {
           body.approve
             ? "Запрошенное изменение принято"
             : "Изменение не принято. Свяжитесь с магазином",
-          { variant: body.approve ? "approved" : o.cancel_requested.type === "CANCEL" ? "cancel_denied" : "denied" },
+          { variant: body.approve ? "approved" : requestType === "CANCEL" ? "cancel_denied" : "denied" },
         );
       }
       await c.query(

@@ -205,7 +205,31 @@ test("one buyer across bot, catalog, publication, outbox retries and release", a
   await flush();
   assert.equal(messages.length, 2);
   assert.match(messages[1].text, /Подходящих вещей — 2/);
-  await call("DELETE", "/" + second.id, { version: second.version });
+  await t.test("3.15/3.17/3.23 bot changes survive a second login, stale edits and duplicate saves", async () => {
+    const device = await login("BUYER");
+    assert.equal(device.id, user);
+    const read = async () => (await call("GET", "", undefined, device.cookie)).json()
+      .filter((entry: { id: string }) => entry.id === second.id);
+    const [original] = await read();
+    assert.deepEqual(original.criteria, second.criteria);
+    assert.equal(original.frequency, "daily");
+    await bot(`pause:${second.id}:${second.version}`, true);
+    const [paused] = await read();
+    assert.equal(paused.active, false);
+    assert.equal(paused.version, second.version + 1);
+    const stale = await call("PATCH", "/" + second.id, { version: second.version, frequency: "instant" });
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.json().code, "STALE");
+    const again = await call("POST", "", { criteria: second.criteria, frequency: "instant" }, device.cookie);
+    assert.equal(again.json().duplicate, true);
+    assert.equal(again.json().search.id, second.id);
+    assert.equal(again.json().search.active, false);
+    assert.equal(again.json().search.frequency, "daily");
+    assert.deepEqual(await read(), [paused]);
+    assert.equal((await call("GET")).json().length, 2);
+    assert.equal((await call("DELETE", "/" + second.id, { version: paused.version })).statusCode, 200);
+    assert.deepEqual(await read(), []);
+  });
   await publish();
   await plan();
   const paused = (await call("PATCH", "/" + s.id, { version: s.version, active: false })).json().search;

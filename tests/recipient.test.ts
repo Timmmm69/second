@@ -63,6 +63,38 @@ test("recipient profile is encrypted, scoped to the verified account and seeds t
   assert.equal(forged.statusCode, 422);
 });
 
+test("6.17 a profile conflict preserves the basket until the buyer retries with the reviewed number", async () => {
+  const client = await user("BUYER", 88001004);
+  const meta = await draft(client);
+  const id = await item();
+  const selection = await call(client, "PUT", "/me/selection", { itemIds: [id], expected: [] });
+  assert.equal(selection.statusCode, 200, selection.body);
+  const settingsVersion = (await pool.query("SELECT version FROM store_settings")).rows[0].version;
+  const payload = {
+    ...fields, items: [{ id, version: selection.json().items[0].version }], settingsVersion,
+    draftToken: meta.draftToken, recipientVersion: meta.recipientVersion, saveRecipient: true, termsAccepted: true,
+  };
+  const phone = "+375290000096";
+  const changed = await call(client, "PATCH", "/me/recipient-profile", {
+    recipient: { ...fields, phone }, enabled: true, version: meta.recipientVersion,
+  });
+  assert.equal(changed.statusCode, 200, changed.body);
+  const stale = await call(client, "POST", "/orders", payload);
+  assert.equal(stale.statusCode, 409, stale.body);
+  assert.equal(stale.json().code, "PROFILE_CHANGED");
+  assert.deepEqual((await call(client, "GET", "/me/selection")).json().itemIds, [id]);
+  const latest = (await call(client, "GET", "/me/recipient-profile")).json();
+  assert.equal(latest.recipient.phone, phone);
+  assert.equal(latest.recipient.comment, undefined);
+  const retry = await call(client, "POST", "/orders", {
+    ...payload, phone: latest.recipient.phone, recipientVersion: latest.version,
+  });
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.equal(retry.json().recipient.phone, phone);
+  assert.deepEqual((await call(client, "GET", "/me/selection")).json().itemIds, []);
+  assert.equal((await pool.query("SELECT id FROM orders WHERE user_id=$1", [client.id])).rowCount, 1);
+});
+
 test("out-of-order autosaves cannot overwrite newer values and repeated flushes are harmless", async () => {
   const meta = await draft();
   const newer = await call(buyer, "PATCH", "/me/checkout-draft", { ...fields, phone: "+375290000022", draftToken: meta.draftToken, draftRevision: meta.draftRevision + 2 });

@@ -2,10 +2,11 @@ import "./buyer-order.css";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, command } from "./api";
 import { useApp } from "./context";
-import { activeLine, summaryLines } from "./buyer-order-data";
+import { summaryLines } from "./buyer-order-data";
 import { Defect, MapLink, ShopQuestion } from "./buyer-widgets";
 import { Button, Copy, Empty, ErrorBox, Field, Loading, Photo, Sheet, Summary, useLoad } from "./ui";
 import { date, itemCount, methodNames, money, statusNames, type Draft, type Order } from "./types";
+import { StoreDocuments } from "./buyer-documents";
 import { MiniPhotos } from "./buyer-cart";
 import { productSize } from "../shared/catalog-attributes.js";
 import { defaultBuyerGuide } from "../shared/buyer-guide";
@@ -28,6 +29,7 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
   id: string; section: string | null; justCreated: boolean; onInventoryChange: () => void;
 }) {
   const { settings, go, toast } = useApp();
+  const [returnsOpen, setReturnsOpen] = useState(false);
   const {
     data: order,
     setData,
@@ -40,13 +42,35 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
     [asking, setAsking] = useState(false),
     [cancel, setCancel] = useState(false),
     [confirmCancel, setConfirmCancel] = useState(false),
-    [cancelVersion, setCancelVersion] = useState(0),
+    [actionVersion, setActionVersion] = useState(0),
+    [decline, setDecline] = useState(false),
     [expanded, setExpanded] = useState(false),
     [edit, setEdit] = useState(false),
     [code, setCode] = useState(false),
     [chosen, setChosen] = useState<string[]>([]),
     [recipient, setRecipient] = useState<Draft>(draftDefault);
   const positioned = useRef(false);
+  const actionAlert = useRef<HTMLDivElement>(null);
+  const editing = cancel || confirmCancel || edit || decline;
+  const actionsLocked = busy || loading || Boolean(error);
+  useEffect(() => {
+    if (order?.status !== "READY_FOR_PICKUP") setCode(false);
+  }, [order?.status]);
+  const closeChanges = () => {
+    setCancel(false);
+    setConfirmCancel(false);
+    setEdit(false);
+    setDecline(false);
+    setChosen([]);
+  };
+  useEffect(() => {
+    if (!editing || !order || order.version === actionVersion || busy) return;
+    closeChanges();
+    setActionError(new Error("Заявка изменилась. Проверьте её ещё раз перед изменением."));
+  }, [editing, order, actionVersion, busy]);
+  useEffect(() => {
+    if (actionError && !editing) actionAlert.current?.scrollIntoView({ block: "center" });
+  }, [actionError, editing]);
   const orderLoaded = Boolean(order);
   useEffect(() => {
     if (!orderLoaded || !section || positioned.current) return;
@@ -70,19 +94,21 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
     };
   }, [reload]);
   const act = async (path: string, body: unknown, method = "POST") => {
+    if (actionsLocked || (editing && actionVersion !== order?.version)) return;
     setBusy(true);
     setActionError(null);
     try {
       const updated = await command<Order>(path, body, method);
       onInventoryChange();
       setData(updated);
-      setCancel(false);
-      setConfirmCancel(false);
-      setEdit(false);
+      closeChanges();
       toast("Изменения сохранены");
     } catch (e) {
-      setActionError(e);
-      if (e instanceof ApiError && e.status === 409) reload();
+      if (e instanceof ApiError && e.status === 409) {
+        closeChanges();
+        setActionError(new ApiError(409, { message: e.message + " Проверьте заявку ещё раз." }));
+        reload();
+      } else setActionError(e);
     } finally {
       setBusy(false);
     }
@@ -103,7 +129,9 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
         <Button onClick={status === 401 ? () => location.reload() : reload}>Повторить</Button>
     } /></div>;
   }
-  const canCancel = !(order.status === "AWAITING_CUSTOMER" && order.proposal?.packed) && [
+  const cancellable = order.lines.filter(line => line.outcome === "RESERVED");
+  const remaining = cancellable.filter(line => !chosen.includes(line.id)).reduce((sum, line) => sum + line.priceMinor, 0);
+  const canCancel = cancellable.length > 0 && !order.cancelRequested && !(order.status === "AWAITING_CUSTOMER" && order.proposal?.packed) && [
     "CHECKING",
     "AWAITING_CUSTOMER",
     "READY_FOR_PICKUP",
@@ -111,12 +139,19 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
     "DISPATCH_READY",
   ].includes(order.status);
   const canEdit =
-    order.method !== "PICKUP" &&
+    !order.cancelRequested && order.method !== "PICKUP" &&
     ["CHECKING", "PREPARING", "DISPATCH_READY"].includes(order.status);
   const summary = summaryLines(order.lines);
+  const contact = order.recipient;
+  const address = [contact?.city, contact?.office, contact?.officeAddress].filter(Boolean).join(", ");
+  const hasRecipient = contact?.phone || contact?.fullName || address || contact?.postalCode;
+  const carrierProblem = order.shipment?.status === "LOST_OR_DAMAGED";
+  const request = typeof order.cancelRequested === "object" ? order.cancelRequested : null;
+  const needsApproval = order.status === "PREPARING" || order.status === "DISPATCH_READY";
   const hours = order.method === "PICKUP" && settings?.calendar ? storeHours(settings.calendar) : null;
   const next: Record<string, string> = {
     CHECKING: "Получили вашу заявку. Проверяем наличие вещей.",
+    HANDOVER: "Сотрудник оформляет выдачу. Дождитесь подтверждения.",
     READY_FOR_PICKUP:
       "Приходите в магазин и покажите сотруднику номер и код выдачи.",
     PREPARING: "Вещи проверены. Готовим посылку к отправке.",
@@ -152,7 +187,8 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
         {order.status === "PREPARING" && order.dispatchDeadline && (
           <strong>Сдача почте до {date(order.dispatchDeadline)}</strong>
         )}
-        <p>{order.unavailableMessage || next[order.status] || "За подробностями обратитесь в магазин."}</p>
+        <p>{order.unavailableMessage || (carrierProblem ? "Перевозчик сообщил о проблеме с посылкой." : next[order.status]) || "За подробностями обратитесь в магазин."}</p>
+        {order.unavailableMessage && <Button secondary onClick={() => go("/catalog")}>В каталог</Button>}
         {order.status === "READY_FOR_PICKUP" && order.pickupCode && <Button onClick={() => setCode(true)}>Показать код</Button>}
         {order.method === "PICKUP" && order.status === "READY_FOR_PICKUP" && (
           <div className="order-pickup">
@@ -168,19 +204,23 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
         {order.status==="FULFILLED" && import.meta.env.VITE_PUBLIC_DEMO!=="1" && <Button secondary onClick={()=>go("/searches")}>Нашли вещь? Завершить поиск</Button>}
       </section>
       {justCreated && <BotNotifications firstOrderId={id} />}
-      <ErrorBox error={error || actionError} retry={reload} />
+      <div ref={actionAlert}><ErrorBox error={error || actionError} retry={() => { setActionError(null); reload(); }} /></div>
+      {!order.cancelRequested && order.changeDecision && <div className="notice">
+        <strong>{order.changeDecision === "approved" ? "Магазин одобрил последний запрос" : "Магазин отклонил последний запрос"}</strong>
+        {order.changeDecision === "denied" && <Button secondary onClick={() => setAsking(true)}>Написать магазину</Button>}
+      </div>}
       {order.cancelRequested && (
         <div className="notice">
-          <strong>Запрос передан сотруднику</strong>
-          <p>
-            До подтверждения отмены вещи остаются закреплены. Итог появится
-            здесь.
-          </p>
-          {typeof order.cancelRequested === "object" && order.cancelRequested.lineIds?.length ? (
+          <strong>{request?.type === "RECIPIENT" ? "Запрос на изменение получателя" : request?.type === "CANCEL" ? "Запрос на отмену" : "Запрос передан сотруднику"}</strong>
+          <p>{request?.type === "RECIPIENT" ? "До решения магазина действуют прежние данные." : "До решения магазина вещи остаются за вами."}</p>
+          {request?.lineIds?.length ? (
             <details><summary>Посмотреть запрос</summary>
-              {order.lines.filter(l => typeof order.cancelRequested === "object" && order.cancelRequested.lineIds?.includes(l.id)).map(l => <p key={l.id}>{l.title}</p>)}
+              {order.lines.filter(l => request.lineIds?.includes(l.id)).map(l => <p key={l.id}>{l.title}</p>)}
             </details>
           ) : null}
+          {request?.recipient && <details><summary>Запрошенные данные</summary>
+            <p>{["fullName", "phone", "city", "office", "officeAddress", "postalCode"].map(key => request.recipient?.[key]).filter(Boolean).join(", ")}</p>
+          </details>}
         </div>
       )}
       {order.proposal && order.status === "AWAITING_CUSTOMER" && (
@@ -195,7 +235,7 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
           </details>
           <div className="button-stack">
             <Button
-              disabled={busy}
+              disabled={actionsLocked}
               onClick={() =>
                 act(`/orders/${id}/proposal-response`, {
                   version: order.version,
@@ -207,20 +247,29 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
             </Button>
             <Button
               secondary
-              disabled={busy}
-              onClick={() =>
-                act(`/orders/${id}/proposal-response`, {
-                  version: order.version,
-                  accept: false,
-                })
-              }
+              disabled={actionsLocked}
+              onClick={() => {
+                setActionError(null);
+                setActionVersion(order.version);
+                setDecline(true);
+              }}
             >
               Не согласен, отменить
             </Button>
           </div>
         </section>
       )}
-      {section === "changes" && (!order.proposal || order.status !== "AWAITING_CUSTOMER") && (
+      {decline && order.status === "AWAITING_CUSTOMER" && order.proposal && (
+        <Sheet title="Отменить всю заявку?" onClose={() => setDecline(false)}>
+          <p>Вы отказываетесь от всех вещей в заявке №{order.number}.</p>
+          <ErrorBox error={actionError} />
+          <Button disabled={actionsLocked} onClick={() => act(`/orders/${id}/proposal-response`, {
+            version: actionVersion, accept: false,
+          })}>Отменить всю заявку</Button>
+          <Button secondary disabled={busy} onClick={() => setDecline(false)}>Вернуться к предложению</Button>
+        </Sheet>
+      )}
+      {section === "changes" && order.status !== "EXPIRED" && (!order.proposal || order.status !== "AWAITING_CUSTOMER") && (
         <p className="muted">Изменения уже рассмотрены</p>
       )}
       {!(order.method === "PICKUP" && order.status === "READY_FOR_PICKUP") && <section className="detail-section order-target" id={order.method === "PICKUP" ? "order-pickup" : undefined}>
@@ -236,28 +285,29 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
               <MapLink address={settings?.address} />
             </p>
             <button className="text-link" onClick={() => go("/about")}>Подробный график</button>
+            {contact?.phone && <details><summary>Телефон для связи</summary>{contact.phone}</details>}
           </>
+        ) : hasRecipient ? (
+          <details>
+            <summary>Данные получателя</summary>
+            {contact?.fullName && <p>{contact.fullName}</p>}
+            {contact?.phone && <p>{contact.phone}</p>}
+            {address && <p>{address}</p>}
+            {contact?.postalCode && <p>Индекс {contact.postalCode}</p>}
+          </details>
         ) : (
-          <>
-            <p>{order.recipient?.fullName}</p>
-            <p>
-              {[order.recipient?.city, order.recipient?.office, order.recipient?.officeAddress].filter(Boolean).join(", ")}
-            </p>
-            {order.recipient?.postalCode && (
-              <p>Индекс {order.recipient.postalCode}</p>
-            )}
-          </>
+          <p>{methodNames[order.method]}</p>
         )}
-        <p>{order.recipient?.phone}</p>
       </section>}
       {order.shipment && (
         <section className="detail-section order-target" id="order-tracking">
           <h2>Посылка</h2>
-          <p>
+          <p className={carrierProblem ? "field-error" : undefined}>
             <strong>
               {statusNames[order.shipment.status] || order.shipment.status}
             </strong>
           </p>
+          {carrierProblem && <Button onClick={() => setAsking(true)}>Написать магазину</Button>}
           {order.shipment.tracking && <Summary label="Трек">{order.shipment.tracking}</Summary>}
           <p className="small-text">
             Обновлено {date(order.shipment.updatedAt)} · {order.shipment.source}
@@ -333,18 +383,27 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
         </div>}
         {order.lines.length > 3 && <button aria-expanded={expanded} className="text-link order-expand" type="button" onClick={() => setExpanded(v => !v)}>{expanded ? "Свернуть состав" : `Показать все вещи · ${order.lines.length}`}</button>}
       </section>
-      <details className="document"><summary>Условия этого обращения</summary><p className="pre-wrap">{order.ruleSnapshot?.buyerGuide?.[order.method === "PICKUP" ? "pickup" : "shipping"] || "Состав и условия зафиксированы при оформлении. Подробности уточняйте в магазине по номеру обращения."}</p>{order.ruleSnapshot?.documents && order.ruleSnapshot.documentStatus === "APPROVED" && <p className="pre-wrap">{order.ruleSnapshot.documents[order.method === "PICKUP" ? "reservation" : "shipping"]}</p>}</details>
       <Summary label={order.proposal?.packed && order.status === "AWAITING_CUSTOMER" ? "До изменения состава" : "Стоимость вещей"}>{money(order.totalMinor)}</Summary>
+      <details className="document">
+        <summary>Условия этой заявки</summary>
+        <p className="pre-wrap">{order.ruleSnapshot?.buyerGuide?.[order.method === "PICKUP" ? "pickup" : "shipping"] ||
+          "Состав и условия зафиксированы при оформлении. Подробности уточняйте в магазине по номеру обращения."}</p>
+        {order.ruleSnapshot?.documents && order.ruleSnapshot.documentStatus === "APPROVED" &&
+          <p className="pre-wrap">{order.ruleSnapshot.documents[order.method === "PICKUP" ? "reservation" : "shipping"]}</p>}
+      </details>
       <p className="muted">
         {order.method === "PICKUP"
           ? "Бронь бесплатна · расчёт в магазине"
-          : settings?.buyerGuide?.shipping || defaultBuyerGuide.shipping}
+          : order.ruleSnapshot?.buyerGuide?.shipping || defaultBuyerGuide.shipping}
       </p>
       <div className="button-stack section-space">
         {canEdit && (
           <Button
             secondary
+            disabled={actionsLocked}
             onClick={() => {
+              setActionVersion(order.version);
+              setActionError(null);
               setRecipient({
                 ...draftDefault,
                 ...order.recipient,
@@ -359,12 +418,13 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
         {canCancel && (
           <Button
             secondary
+            disabled={actionsLocked}
             onClick={() => {
               setChosen([]);
-              setCancelVersion(order.version);
+              setActionVersion(order.version);
               setActionError(null);
-              if (order.lines.filter(activeLine).length === 1) {
-                setChosen(order.lines.filter(activeLine).map(l => l.id));
+              if (cancellable.length === 1) {
+                setChosen([cancellable[0].id]);
                 setConfirmCancel(true);
               } else setCancel(true);
             }}
@@ -375,10 +435,13 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
         <Button secondary onClick={() => setAsking(true)}>
           Связаться с магазином
         </Button>
-        <Button ghost onClick={() => go("/about")}>
+        <Button ghost onClick={() => setReturnsOpen(true)}>
           Правила возврата товаров
         </Button>
       </div>
+      {returnsOpen && <Sheet title="Правила возврата товаров" onClose={() => setReturnsOpen(false)}>
+        <StoreDocuments openReturns />
+      </Sheet>}
       {asking && <ShopQuestion onClose={() => setAsking(false)}
         initial={`Здравствуйте! У меня вопрос по заявке №${order.number}: `} />}
       {code && order.status === "READY_FOR_PICKUP" && order.pickupCode && (
@@ -390,14 +453,14 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
           </p>
         </Sheet>
       )}
-      {cancel && (
+      {cancel && canCancel && (
         <Sheet title="Какие вещи убрать?" onClose={() => setCancel(false)}>
           <p>
-            {order.status === "PREPARING" || order.status === "DISPATCH_READY"
+            {needsApproval
               ? "Посылка готовится. Запрос проверит сотрудник до сдачи перевозчику."
               : "Выберите вещи, от которых хотите отказаться."}
           </p>
-          {order.lines.filter(activeLine).map((line) => (
+          {cancellable.map((line) => (
             <label className="check-row order-choice" key={line.id}>
               <input
                 type="checkbox"
@@ -417,30 +480,27 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
               </span>
             </label>
           ))}
-          <Summary label="Останется вещей на сумму">
-            {money(
-              order.lines
-                .filter((l) => activeLine(l) && !chosen.includes(l.id))
-                .reduce((s, l) => s + l.priceMinor, 0),
-            )}
+          <Summary label={needsApproval ? "После одобрения останется на сумму" : "Останется вещей на сумму"}>
+            {money(remaining)}
           </Summary>
           <Button disabled={!chosen.length} onClick={() => { setCancel(false); setConfirmCancel(true); }}>Продолжить</Button>
         </Sheet>
       )}
-      {confirmCancel && (
-        <Sheet title={order.lines.filter(activeLine).every(l => chosen.includes(l.id)) ? "Отменить всю заявку?" : "Убрать выбранные вещи?"} onClose={() => setConfirmCancel(false)}>
-          <p>{order.status === "PREPARING" || order.status === "DISPATCH_READY"
-            ? "До решения магазина действуют прежние условия."
+      {confirmCancel && canCancel && (
+        <Sheet title={cancellable.every(l => chosen.includes(l.id)) ? "Отменить всю заявку?" : "Убрать выбранные вещи?"} onClose={() => setConfirmCancel(false)}>
+          <p>{needsApproval
+            ? "До решения магазина вещи остаются за вами."
             : "Вернуть снятые вещи в эту заявку уже не получится."}</p>
-          <Summary label="Останется вещей на сумму">{money(order.lines.filter(l => activeLine(l) && !chosen.includes(l.id)).reduce((s,l) => s + l.priceMinor, 0))}</Summary>
+          <Summary label={needsApproval ? "После одобрения останется на сумму" : "Останется вещей на сумму"}>{money(remaining)}</Summary>
           <ErrorBox error={actionError} />
-          <Button disabled={busy || !chosen.length} onClick={() => act(`/orders/${id}/cancel`, { version: cancelVersion, lineIds: chosen })}>
-            {busy ? "Сохраняем…" : order.status === "PREPARING" || order.status === "DISPATCH_READY" ? "Запросить отмену" : "Подтвердить отказ"}
+          <Button disabled={actionsLocked || !chosen.length || chosen.some(id => !cancellable.some(line => line.id === id))}
+            onClick={() => act(`/orders/${id}/cancel`, { version: actionVersion, lineIds: chosen })}>
+            {busy ? "Сохраняем…" : needsApproval ? "Запросить отмену" : "Подтвердить отказ"}
           </Button>
           <Button secondary onClick={() => setConfirmCancel(false)}>Оставить как есть</Button>
         </Sheet>
       )}
-      {edit && (
+      {edit && canEdit && (
         <Sheet title="Данные получателя" onClose={() => setEdit(false)}>
           <form
             className="form-stack"
@@ -448,7 +508,7 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
               e.preventDefault();
               act(
                 `/orders/${id}/recipient`,
-                { ...recipient, version: order.version },
+                { ...recipient, version: actionVersion },
                 "PATCH",
               );
             }}
@@ -500,7 +560,7 @@ export default function OrderPage({ id, section, justCreated, onInventoryChange 
               <p>Изменение проверит сотрудник до передачи посылки.</p>
             )}
             <ErrorBox error={actionError} />
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={actionsLocked}>
               Сохранить изменения
             </Button>
           </form>

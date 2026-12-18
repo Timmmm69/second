@@ -608,6 +608,7 @@ function App() {
   // basket from the last account to use this WebView.
   const basketRequest = useRef(0);
   const basketWrite = useRef<Promise<Basket> | null>(null);
+  const basketSession = useRef(0);
   const refreshSelection = useCallback(async () => {
     await basketWrite.current?.catch(() => {});
     const request = ++basketRequest.current;
@@ -618,32 +619,45 @@ function App() {
   }, [account]);
   useEffect(() => {
     if (!authLoading) refreshSelection().catch(() => {});
-    return () => { basketRequest.current++; };
+    return () => {
+      basketSession.current++;
+      basketRequest.current++;
+      basketWrite.current = null;
+    };
   }, [authLoading, refreshSelection]);
   const setSelection = useCallback(
-    async (ids: string[]) => {
-      const unique = [...new Set(ids)];
-      const request = ++basketRequest.current;
-      const change = account
-        ? command<Basket>("/me/selection", { itemIds: unique, expected: selectionIds }, "PUT")
-        : guestBasket(unique);
-      basketWrite.current = change;
-      try {
-        const data = await change;
-        if (request !== basketRequest.current) return;
+    async (update: string[] | ((current: string[]) => string[])) => {
+      // Consecutive taps on different cards must use the last acknowledged basket.
+      const previous = basketWrite.current;
+      const session = basketSession.current;
+      basketRequest.current++;
+      const change = (async () => {
+        const expected = previous ? (await previous).itemIds : selectionIds;
+        if (session !== basketSession.current) throw new Error("Аккаунт изменился");
+        const itemIds = [...new Set(typeof update === "function" ? update(expected) : update)];
+        const data = account
+          ? await command<Basket>("/me/selection", { itemIds, expected }, "PUT")
+          : await guestBasket(itemIds);
+        if (session !== basketSession.current) throw new Error("Аккаунт изменился");
         if (!account) {
-          if (JSON.stringify(readLocal("guestSelection", [])) !== JSON.stringify(selectionIds))
+          if (JSON.stringify(readLocal("guestSelection", [])) !== JSON.stringify(expected))
             throw new ApiError(409, { code: "SELECTION_CHANGED", message: "Корзина изменилась. Проверьте состав." });
-          saveLocal("guestSelection", unique);
+          saveLocal("guestSelection", itemIds);
         }
         setBasket({ account, ...data });
+        for (const id of itemIds) if (!expected.includes(id)) track("selection_added", id);
+        return data;
+      })();
+      basketWrite.current = change;
+      try {
+        await change;
       } catch (e) {
-        if (e instanceof ApiError && e.code === "SELECTION_CHANGED") await refreshSelection();
+        if (basketWrite.current === change && e instanceof ApiError && e.code === "SELECTION_CHANGED")
+          await refreshSelection();
         throw e;
       } finally {
         if (basketWrite.current === change) basketWrite.current = null;
       }
-      for (const id of unique) if (!selectionIds.includes(id)) track("selection_added", id);
     },
     [account, selectionIds, track, refreshSelection],
   );

@@ -312,7 +312,7 @@ export function parseSearch(raw: string, filters: Criteria = {}): Criteria {
     .replace(/(?<![\p{L}\d-])((?:ru|eu|us|w)\s*\d{1,3}|\d{1,3}\s*(?:ru|eu|us))(?![\p{L}\d-])/gu, (_, v) =>
       add("sizeLabel", sizeValue(v)),
     )
-    .replace(/(?<![\p{L}\d-])(\d{1,3})\s*см/gu, (_, v) => add("growth", v));
+    .replace(/(?<![\p{L}\d-])(\d{1,3}(?:[.,]\d)?)\s*см/gu, (_, v) => add("growth", v.replace(",", ".")));
   for (const brand of clothingBrands) {
     if (!s.includes(norm(brand))) continue;
     s = s.replace(new RegExp("(?<![\\p{L}\\d-])" + norm(brand) + "(?![\\p{L}\\d-])", "gu"), () =>
@@ -421,7 +421,7 @@ export function matchesSearch(item: Product, q: Criteria) {
         );
       if (key === "growth") return a.sizeSystem === "CM" && within(Number(norm(a.sizeLabel).replace(",", ".")), v);
       if (key === "sizeLabel") {
-        if (!a.sizeLabel || !a.sizeSystem || a.sizeSystem === "CM") return false;
+        if (!a.sizeLabel || a.sizeSystem === "CM") return false;
         if (/^(до |от |\d+–)/.test(v)) {
           if (a.sizeSystem !== "RU") return false;
           const n = Number(a.sizeLabel);

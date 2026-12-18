@@ -133,7 +133,10 @@ function useSave(done?: () => void) {
     } catch (e) {
       if (!current()) return;
       setError(e instanceof Error ? e.message : "Не удалось сохранить поиск");
-      if (e instanceof ApiError && e.code === "STALE") done?.();
+      if (e instanceof ApiError && e.code === "STALE") {
+        toast("Поиск уже изменился. Откройте его снова, чтобы внести изменения.");
+        done?.();
+      }
     } finally {
       if (current()) setBusy(false);
     }
@@ -168,10 +171,12 @@ const options: Record<string, readonly string[]> = {
 };
 const examples = ["Джинсы M", "Платье до 70 руб.", "Тренч 52"];
 const primaryFields = ["kind", "sizeLabel", "color", "brand", "minPrice", "maxPrice"];
-const groups = [
-  ["Категория и детали", ["audience", "category", "material", "season", "text"]],
-  ["Замеры в сантиметрах", ["growth", ...Object.keys(measures)]],
-] as const;
+function measurementFields(kind = "") {
+  const first = /сумка|рюкзак|клатч/.test(kind) ? ["width", "height", "depth", "strap"]
+    : /джинсы|брюки|шорты/.test(kind) ? ["waist", "hips", "inseam", "rise"]
+    : ["chest", "length", "sleeve", "shoulders"];
+  return [...new Set(["growth", ...first, ...Object.keys(measures)])];
+}
 
 function Editor({
   initial = {}, old, close, done, standalone = false,
@@ -185,12 +190,13 @@ function Editor({
   const id = useId();
   const [text, setText] = useState("");
   const [manual, setManual] = useState<Criteria>(initial);
-  const [frequency, setFrequency] = useState<Frequency>(() => old?.frequency ?? (Object.keys(initial).length ? defaultFrequency(initial) : "instant"));
+  const [chosenFrequency, setFrequency] = useState<Frequency | undefined>(old?.frequency);
   const [details, setDetails] = useState(false);
   const [checkStock, setCheckStock] = useState(false);
   const names = useNames();
   const q = parseSearch(text, manual);
   const keys = Object.keys(q);
+  const frequency = chosenFrequency ?? (keys.length ? defaultFrequency(q) : "instant");
   const hasManual = Object.keys(clean(manual)).length > 0;
   const error = problem(q);
   const { busy, save, feedback } = useSave(done);
@@ -252,7 +258,7 @@ function Editor({
         {(keys.length > 0 || text) && <button onClick={() => replace({})}>Очистить</button>}
       </div>
       <p id={id + "-hint"} className="query-hint">
-        Пишите своими словами. Можно указать сколько угодно параметров, даже один.
+        Пишите своими словами. Можно указать сколько угодно параметров, даже один. Например, ПОГ 52–55.
       </p>
       <div className="query-line">
         <Icon name="search" size={21} />
@@ -293,12 +299,14 @@ function Editor({
             <button onClick={() => convert("waist")}>Ширина по талии</button>
           </div>
         )}
-        {groups.map(([name, group]) => (
-          <details key={name}>
-            <summary>{name}</summary>
-            <div className="query-grid">{group.map(input)}</div>
-          </details>
-        ))}
+        <details>
+          <summary>Категория и детали</summary>
+          <div className="query-grid">{["audience", "category", "material", "season", "text"].map(input)}</div>
+        </details>
+        <details>
+          <summary>Замеры в сантиметрах</summary>
+          <div className="query-grid">{measurementFields(q.kind?.[0]).map(input)}</div>
+        </details>
       </div>
       {standalone && !error && (
         <>

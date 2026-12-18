@@ -1553,7 +1553,7 @@ test("partial shipment receipt only restocks the undelivered items", async () =>
   assert.equal((await pool.query("SELECT physical FROM items WHERE id=$1", [returning.itemId])).rows[0].physical, "AVAILABLE");
 });
 
-test("packing requires explicit cancellation, releases stock for inspection and notifies once", async () => {
+test("8.05 packing requires explicit cancellation, releases stock for inspection and notifies once", async () => {
   const { o, itemIds } = await newOrder("PICKUP", 2);
   const url = "/staff/orders/" + o.id + "/pack";
   const body = { version: o.version, unavailable: true };
@@ -1610,7 +1610,7 @@ test("packing checks assignment, stock and version before making a whole order r
   assert.ok((await api(buyer, "GET", "/orders/" + o.id)).body.pickupCode);
 });
 
-test("partially packed orders wait for buyer consent then become ready without a second staff action", async () => {
+test("8.03 partially packed orders wait for buyer consent then become ready without a second staff action", async () => {
   for (const method of ["PICKUP", "BELPOST", "EUROPOST"]) {
     const { o, itemIds } = await newOrder(method, 2);
     const url = "/orders/" + o.id;
@@ -1621,6 +1621,10 @@ test("partially packed orders wait for buyer consent then become ready without a
     assert.match(offer.body.proposal.message, /Нет в наличии/);
     assert.match(offer.body.proposal.message, /45,00/);
     assert.equal(offer.body.proposal.lineIds.length, 1);
+    const partial = await api(buyer, "POST", url + "/cancel", {
+      version: offer.body.version, lineIds: offer.body.proposal.lineIds,
+    });
+    assert.equal(partial.body.code, "PROPOSAL_PENDING");
     assert.equal(offer.body.pickupCode, undefined);
     assert.equal((await pool.query("SELECT id FROM outbox_events WHERE entity_id=$1 AND event_type IN ('READY','PREPARING')", [o.id])).rowCount, 0);
     await pool.query("UPDATE orders SET cancel_by=now()-interval '1 second' WHERE id=$1", [o.id]);
@@ -1632,4 +1636,67 @@ test("partially packed orders wait for buyer consent then become ready without a
     assert.equal(Boolean(response.body.pickupCode), method === "PICKUP");
     assert.equal((await pool.query("SELECT physical FROM items WHERE id=$1", [itemIds[1]])).rows[0].physical, "INSPECTION");
   }
+});
+
+test("8.04 expired or resolved proposals reject a second answer and release only once", async () => {
+  for (const expire of [true, false]) {
+    const { o, itemIds } = await newOrder("PICKUP", 2);
+    const offer = await api(staff, "POST", "/staff/orders/" + o.id + "/pack", {
+      version: o.version, foundItemIds: [itemIds[0]],
+    });
+    const url = "/orders/" + o.id;
+    const answer = (accept: boolean) => api(buyer, "POST", url + "/proposal-response", { version: offer.body.version, accept });
+    if (expire) {
+      await pool.query("UPDATE orders SET proposal=jsonb_set(proposal,'{respondBy}',to_jsonb(now()-interval '1 minute')) WHERE id=$1", [o.id]);
+    } else {
+      assert.equal((await answer(false)).body.status, "CANCELLED");
+    }
+    assert.ok([409, 410].includes((await answer(true)).status));
+    const final = (await api(buyer, "GET", url)).body;
+    assert.equal(final.status, expire ? "EXPIRED" : "CANCELLED");
+    assert.equal((await pool.query("SELECT 1 FROM inventory_claim WHERE item_id=ANY($1)", [itemIds])).rowCount, 0);
+    assert.equal(final.pickupCode, undefined);
+  }
+});
+test("8.09/8.10/8.12 pending cancellation preserves price and cannot be overwritten before the staff decision", async () => {
+  const { o, itemIds } = await newOrder("EUROPOST", 2);
+  const ready = await verified(o, itemIds);
+  const url = "/orders/" + o.id;
+  const read = async () => (await api(buyer, "GET", url)).body;
+  for (const approve of [false, true]) {
+    const before = await read();
+    const lineIds = [before.lines[0].id];
+    const request = await api(buyer, "POST", url + "/cancel", { version: before.version, lineIds });
+    assert.equal(request.status, 200);
+    const pending = await read();
+    assert.equal(pending.totalMinor, ready.totalMinor);
+    assert.equal(pending.changeDecision, undefined);
+    const duplicate = await api(buyer, "POST", url + "/cancel", { version: pending.version });
+    assert.equal(duplicate.body.code, "CHANGE_PENDING");
+    const edit = await api(buyer, "PATCH", url + "/recipient", {
+      version: pending.version, fullName: "Тест Получатель", phone: "+375291234567", city: "Минск",
+    });
+    assert.equal(edit.body.code, "CHANGE_PENDING");
+    assert.deepEqual((await read()).cancelRequested.lineIds, lineIds);
+    const result = await api(staff, "POST", "/staff" + url + "/change-request", {
+      version: pending.version, approve, source: "Служебное основание решения",
+    });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    const resolved = await read();
+    assert.equal(resolved.changeDecision, approve ? "approved" : "denied");
+    assert.equal(resolved.cancelRequested, null);
+    assert.equal(resolved.totalMinor, approve ? 4500 : 9000);
+    assert.doesNotMatch(JSON.stringify(resolved), /Служебное основание/);
+    assert.equal((await api(buyer, "POST", url + "/cancel", { version: pending.version })).status, 409);
+    assert.equal((await read()).version, resolved.version);
+  }
+});
+test("8.11 a parcel already accepted by the carrier cannot be cancelled as a pending change", async () => {
+  const { current } = await acceptedParcel();
+  const url = "/orders/" + current.id;
+  const res = await api(buyer, "POST", url + "/cancel", { version: current.version });
+  assert.equal(res.status, 409);
+  const order = (await api(buyer, "GET", url)).body;
+  assert.equal(order.cancelRequested, null);
+  assert.equal(order.status, "IN_FULFILLMENT");
 });

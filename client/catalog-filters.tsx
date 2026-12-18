@@ -16,8 +16,8 @@ const AccordionContext = createContext<{
 } | null>(null);
 
 /** One expanded filter; the values themselves remain in the catalogue draft. */
-export function CatalogFilterAccordion({ children }: { children: ReactNode }) {
-  const [openId, setOpenId] = useState<string | null>(null);
+export function CatalogFilterAccordion({ children, initialOpen }: { children: ReactNode; initialOpen?: string }) {
+  const [openId, setOpenId] = useState<string | null>(initialOpen ?? null);
   const focusedField = useRef<{ element: HTMLInputElement; top: number } | null>(null);
   useLayoutEffect(() => {
     const previous = focusedField.current;
@@ -53,6 +53,7 @@ type FilterSelectProps = {
   options: readonly Option[];
   searchPlaceholder?: string;
   disabled?: boolean;
+  loading?: boolean;
 } & (
   | { multiple?: false; value: string; onValueChange: (value: string) => void }
   | { multiple: true; value: readonly string[]; onValueChange: (value: string[]) => void; allowCustom?: boolean }
@@ -81,7 +82,7 @@ export function CatalogFilterSelect(props: FilterSelectProps) {
   const search = normalize(query);
   const customValue = query.trim();
   const custom = props.multiple && props.allowCustom && customValue &&
-    !choices.some((option) => matches(option.value, customValue))
+    !choices.some((option) => normalize(option.value) === search)
     ? { value: customValue, label: `Добавить «${customValue}»` } : null;
   const visible = props.searchPlaceholder && search
     ? [...choices.filter((option) => normalize(option.label).includes(search)), ...(custom ? [custom] : [])]
@@ -128,7 +129,9 @@ export function CatalogFilterSelect(props: FilterSelectProps) {
       content.style.maxHeight = `${Math.max(0, Math.min(280, Math.floor(bottom - top - reserved)))}px`;
       const visibleEnd = next?.getBoundingClientRect().bottom ?? content.getBoundingClientRect().bottom;
       const delta = anchorTop < top ? anchorTop - top : Math.max(0, visibleEnd - bottom);
-      if (Math.abs(delta) > 1) sheet.scrollBy({ top: delta, behavior: "instant" });
+      // Keep the start of the sheet visible when a group is expanded by default.
+      if (section.contains(document.activeElement) && Math.abs(delta) > 1)
+        sheet.scrollBy({ top: delta, behavior: "instant" });
     };
     fit();
     let frame = 0;
@@ -235,7 +238,8 @@ export function CatalogFilterSelect(props: FilterSelectProps) {
               </label>
             );
           })}
-          {!visible.length && <p className="select-empty" role="status">
+          {props.loading ? <p className="select-empty" role="status">Загружаем варианты…</p> :
+          !visible.length && <p className="select-empty" role="status">
             {search ? "Ничего не найдено. Попробуйте другой запрос." : "Пока нет вариантов."}
           </p>}
         </div>
