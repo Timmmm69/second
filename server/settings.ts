@@ -66,7 +66,7 @@ export async function settings() {
   return { about: "", phoneIsTest: true, documentStatus: "DRAFT", ...r.value, buyerGuide: { ...defaultBuyerGuide, ...r.value.buyerGuide }, version: r.version };
 }
 export async function registerSettings(app: FastifyInstance) {
-  app.get("/settings", async () => {
+  app.get("/settings", { config: { publicRead: true } }, async () => {
     const s = await settings();
     return { ...publicSettings(s), usageAnalytics: config.production };
   });

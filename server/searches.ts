@@ -105,7 +105,34 @@ export const productColumns =
 export function matchesRow(row: any, q: Criteria) {
   return matchesSearch({ ...row, priceMinor: row.price_minor }, q);
 }
-// Apply the shared matcher before pagination. Keep the unfiltered hot path in SQL.
+// Count and paginate in SQL only if every criterion is expressed exactly.
+// In particular, multiple bounds in one price field are alternatives (OR).
+function matchFilter(q: Criteria, ids?: string[]) {
+  const args: unknown[] = [];
+  const where: string[] = [];
+  let exact = true;
+  const add = (expr: string, value: unknown, suffix = "") => {
+    args.push(value);
+    where.push(expr + "$" + args.length + suffix);
+  };
+  if (ids) add("i.id=ANY(", ids, "::uuid[])");
+  for (const [key, values] of Object.entries(q)) {
+    if (key === "category") add("i.categories && ", values, "::text[]");
+    else if ((key === "minPrice" || key === "maxPrice") && values.length === 1 && Number.isFinite(Number(values[0])))
+      add(key === "minPrice" ? "i.price_minor>=" : "i.price_minor<=", Math.round(Number(values[0]) * 100));
+    else exact = false;
+  }
+  const from = " FROM searchable_items i" + (where.length ? " WHERE " + where.join(" AND ") : "");
+  return { from, args, exact };
+}
+
+export async function countMatches(db: PoolClient | typeof pool, q: Criteria, ids?: string[]) {
+  const { from, args, exact } = matchFilter(q, ids);
+  if (!exact) return (await currentMatches(db, q, {}, 0, undefined, ids)).length;
+  const { rows } = await db.query<{ count: number }>("SELECT count(*)::int AS count" + from, args);
+  return rows[0].count;
+}
+
 export async function currentMatches(
   db: PoolClient | typeof pool,
   q: Criteria,
@@ -114,20 +141,8 @@ export async function currentMatches(
   limit?: number,
   ids?: string[],
 ) {
-  const filter = Object.keys(q).length > 0;
-  const args: unknown[] = [];
-  const where: string[] = [];
-  const add = (expr: string, value: unknown, suffix = "") => {
-    args.push(value);
-    where.push(expr + "$" + args.length + suffix);
-  };
   if (ids?.length === 0) return [];
-  if (ids) add("i.id=ANY(", ids, "::uuid[])");
-  if (q.category) add("i.categories && ", q.category, "::text[]");
-  if (q.minPrice?.length === 1 && Number.isFinite(Number(q.minPrice[0])))
-    add("i.price_minor>=", Math.round(Number(q.minPrice[0]) * 100));
-  if (q.maxPrice?.length === 1 && Number.isFinite(Number(q.maxPrice[0])))
-    add("i.price_minor<=", Math.round(Number(q.maxPrice[0]) * 100));
+  const { from, args, exact } = matchFilter(q, ids);
   // Rank the entire result set before pagination. The same seed also keeps
   // successive batches of the shared search matcher in the same order.
   let order = "i.created_at DESC,i.id";
@@ -136,14 +151,8 @@ export async function currentMatches(
     order = `md5(i.id::text || $${args.length}::text),i.id`;
   } else if (sort === "price_asc") order = "i.price_minor ASC,i.id";
   else if (sort === "price_desc") order = "i.price_minor DESC,i.id";
-  const base =
-    "SELECT " +
-    productColumns +
-    " FROM searchable_items i " +
-    (where.length ? "WHERE " + where.join(" AND ") : "") +
-    " ORDER BY " +
-    order;
-  if (!filter)
+  const base = "SELECT " + productColumns + from + " ORDER BY " + order;
+  if (exact)
     return (
       await db.query(base + " OFFSET $" + (args.length + 1) + " LIMIT $" + (args.length + 2), [
         ...args,

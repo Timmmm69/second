@@ -155,6 +155,93 @@ test("public catalog count uses the full matching set without loading media", as
   assert.equal((await app.inject("/api/staff/items")).statusCode, 401);
 });
 
+test("public reads with a staff cookie skip session SQL without changing private access", async (t) => {
+  const spy = t.mock.method(pool, "query");
+  const id = itemIds[0];
+  for (const path of ["categories", "settings", "catalog/options", "catalog/count", "catalog?ids=" + id, "items/" + id, "catalog/availability"]) {
+    const response = await app.inject({
+      url: "/api/" + path, headers: { cookie },
+      ...(path === "catalog/availability" ? { method: "POST" as const, payload: { itemIds: [id] } } : {}),
+    });
+    assert.equal(response.statusCode, 200, path);
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.doesNotMatch(response.body, /"storageLocation"|"telegramSource"|"inspectionId"/);
+  }
+  const sessions = () => spy.mock.calls.filter(call => /FROM sessions\b/.test(String(call.arguments[0]))).length;
+  assert.equal(sessions(), 0);
+  const privateUrl = "/api/staff/items/" + id;
+  const staff = await app.inject({ url: privateUrl, headers: { cookie } });
+  assert.equal(staff.json().storageLocation, "Полка");
+  assert.equal(sessions(), 1);
+  assert.equal((await app.inject({ url: privateUrl, headers: { cookie: "session=invalid" } })).statusCode, 401);
+  assert.equal((await app.inject({ url: "/api/owner/categories", headers: { cookie } })).statusCode, 403);
+  assert.equal((await app.inject({
+    method: "POST", url: "/api/catalog/availability", headers: { cookie, origin: "https://other.invalid" },
+    payload: { itemIds: [id] },
+  })).statusCode, 403);
+});
+
+test("SQL count and pagination respect extra categories, inclusive prices and the shared matcher", async (t) => {
+  const ids = itemIds.slice(0, 5);
+  await pool.query("UPDATE items SET extra_categories=ARRAY['tops','bags'] WHERE id=ANY($1)", [ids]);
+  try {
+    const spy = t.mock.method(pool, "query");
+    const query = "ids=" + ids.join(",") + "&category=bags&category=shirts&minPrice=200&maxPrice=400";
+    const count = await app.inject("/api/catalog/count?" + query);
+    assert.deepEqual(count.json(), { count: 3 });
+    assert.equal(spy.mock.callCount(), 1);
+    assert.match(String(spy.mock.calls[0].arguments[0]), /SELECT count\(\*\)/i);
+    const url = "/api/catalog?" + query + "&limit=2&sort=price_desc";
+    const first = (await app.inject(url)).json();
+    assert.deepEqual(first.items.map((i: { id: string }) => i.id), [ids[3], ids[2]]);
+    const last = (await app.inject(url + "&cursor=" + first.nextCursor)).json();
+    assert.deepEqual(last.items.map((i: { id: string }) => i.id), [ids[1]]);
+    assert.equal(last.nextCursor, null);
+    // Neither an OR of bounds nor a comma decimal can use the single-bound SQL shortcut.
+    for (const criteria of [{ minPrice: ["2", "4"] }, { minPrice: ["1,99"] }, { minPrice: ["2"], text: [marker] }]) {
+      const params = new URLSearchParams({ ids: ids.join(","), criteria: JSON.stringify(criteria) });
+      assert.deepEqual((await app.inject("/api/catalog/count?" + params)).json(), { count: 4 });
+    }
+  } finally {
+    await pool.query("UPDATE items SET extra_categories='{}' WHERE id=ANY($1)", [ids]);
+  }
+});
+
+test("public reads see only committed changes to stock, price and publication", async () => {
+  const id = randomUUID();
+  await pool.query("INSERT INTO items(id,sku,title,category,price_minor,publication,physical,quantity) VALUES($1,$2,'Тест','tops',100,'PUBLISHED','AVAILABLE',1)", [id, id]);
+  const c = await pool.connect();
+  const check = async (expected: number) => {
+    const filter = "?ids=" + id + "&minPrice=100";
+    const [count, page, stock] = await Promise.all([
+      app.inject("/api/catalog/count" + filter), app.inject("/api/catalog" + filter),
+      app.inject({ method: "POST", url: "/api/catalog/availability", payload: { itemIds: [id] } }),
+    ]);
+    assert.equal(count.json().count, expected);
+    assert.equal(page.json().items.length, expected);
+    assert.deepEqual(stock.json().availableIds, expected ? [id] : []);
+  };
+  try {
+    await c.query("BEGIN");
+    await c.query("UPDATE items SET quantity=0 WHERE id=$1", [id]);
+    await check(1);
+    await c.query("COMMIT");
+    await check(0);
+    await c.query("UPDATE items SET quantity=2,price_minor=299 WHERE id=$1", [id]);
+    await check(1);
+    const item = (await app.inject("/api/items/" + id)).json();
+    assert.deepEqual([item.quantity, item.priceMinor], [2, 299]);
+    await c.query("UPDATE items SET publication='HIDDEN' WHERE id=$1", [id]);
+    await check(0);
+    await c.query("DELETE FROM items WHERE id=$1", [id]);
+    assert.equal((await app.inject("/api/items/" + id)).statusCode, 404);
+  } finally {
+    await c.query("ROLLBACK");
+    c.release();
+    await pool.query("DELETE FROM items WHERE id=$1", [id]);
+  }
+});
+
 test("staff can reach records beyond the first 300 and request just their covers", async () => {
   const extra = randomUUID();
   await pool.query(`INSERT INTO items(sku,title,category,price_minor,created_at)
