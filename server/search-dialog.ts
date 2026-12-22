@@ -13,7 +13,7 @@ import {
 } from "../shared/search.js";
 import { launchUrl } from "../shared/telegram-launch.js";
 import { config } from "./config.js";
-import { changeSearch, currentMatches, listSearches } from "./searches.js";
+import { changeSearch, countMatches, listSearches } from "./searches.js";
 import type { TelegramMessage } from "./telegram-messages.js";
 import { AppError } from "./errors.js";
 
@@ -61,7 +61,7 @@ export async function searchDialog(c: PoolClient, user: string, update: number, 
       await remember({ ...draft, mode: "write" });
       return send(error + ". Напишите запрос заново. " + describe(q));
     }
-    const count = (await currentMatches(c, q)).length;
+    const count = await countMatches(c, q);
     const nonce = await remember({ ...draft, mode: undefined });
     const keyboard: TelegramMessage["reply_markup"]["inline_keyboard"] = [];
     if (count)

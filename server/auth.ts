@@ -128,10 +128,12 @@ export function totpStep(secret: string, code: string, now = Date.now()): number
   return null;
 }
 export async function authenticate(req: FastifyRequest) {
-  const token = req.cookies.session;
+  // Only handlers with the same response for every role may opt out of
+  // session hydration. Keep all path-based authorization checks below.
+  const token = req.routeOptions.config.publicRead ? undefined : req.cookies.session;
   if (token) {
     const { rows } = await pool.query(
-      "SELECT u.*,s.id AS session_id,s.auth_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()",
+      "SELECT u.id,u.telegram_id,u.role,s.id AS session_id,s.auth_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()",
       [digest(token)],
     );
     if (rows[0]) {

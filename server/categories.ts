@@ -31,7 +31,7 @@ export async function assertActiveCategory(c: PoolClient, id: string) {
   assert(row && !row.archived, 422, "CATEGORY", "Выберите действующую категорию");
 }
 export async function registerCategories(app: FastifyInstance) {
-  app.get("/categories", () => readCategories());
+  app.get("/categories", { config: { publicRead: true } }, () => readCategories());
   app.get("/staff/categories", () => readCategories(true));
   app.get("/owner/categories", () => readCategories(true));
   app.post("/owner/categories", async req => {

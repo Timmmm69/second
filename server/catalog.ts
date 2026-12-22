@@ -7,7 +7,7 @@ import path from "node:path";
 import { config } from "./config.js";
 import { encrypt } from "./crypto.js";
 import { catalogCriteria } from "../shared/search.js";
-import { criteriaSchema, currentMatches, registerSearches, temporary } from "./searches.js";
+import { countMatches, criteriaSchema, currentMatches, registerSearches, temporary } from "./searches.js";
 import { pool } from "./db.js";
 import { AppError, assert } from "./errors.js";
 import { lockItems, setPhysical, audit, idem } from "./inventory.js";
@@ -209,7 +209,8 @@ export async function createDraft(c: PoolClient, actorId: string, b: z.infer<typ
 
 export async function registerCatalog(app: FastifyInstance) {
   registerSearches(app);
-  app.get("/catalog/options", async () => {
+  const optionOrder = new Intl.Collator("ru", { numeric: true });
+  app.get("/catalog/options", { config: { publicRead: true } }, async () => {
     const { rows: [options] } = await pool.query<{
       brand: string[] | null; color: string[] | null; material: string[] | null; season: string[] | null;
       sizes: { sizeLabel: string; sizeSystem?: string }[] | null;
@@ -231,11 +232,11 @@ export async function registerCatalog(app: FastifyInstance) {
         const label = key === "color" ? productColor(value) : value?.trim();
         if (label && !values.has(label.toLowerCase())) values.set(label.toLowerCase(), label);
       }
-      return [key, [...values.values()].sort((a, b) => a.localeCompare(b, "ru", { numeric: true }))];
+      return [key, [...values.values()].sort(optionOrder.compare)];
     }));
   });
 
-  app.post("/catalog/availability", async (req) => {
+  app.post("/catalog/availability", { config: { publicRead: true } }, async (req) => {
     const { itemIds } = z.object({ itemIds: z.array(z.uuid()).max(100) }).strict().parse(req.body);
     if (!itemIds.length) return { availableIds: [] };
     const { rows } = await pool.query<{ id: string }>(
@@ -245,16 +246,11 @@ export async function registerCatalog(app: FastifyInstance) {
     return { availableIds: rows.map(({ id }) => id) };
   });
 
-  app.get("/catalog/count", async (req) => {
+  app.get("/catalog/count", { config: { publicRead: true } }, async (req) => {
     const { criteria, idsFilter } = catalogFilters(req.query);
-    if (!idsFilter && !Object.keys(criteria).length) {
-      const { rows } = await pool.query("SELECT count(*)::int AS count FROM searchable_items");
-      return rows[0];
-    }
-    const rows = await currentMatches(pool, criteria, {}, 0, undefined, idsFilter);
-    return { count: rows.length };
+    return { count: await countMatches(pool, criteria, idsFilter) };
   });
-  app.get("/catalog", async (req) => {
+  app.get("/catalog", { config: { publicRead: true } }, async (req) => {
     const { q, criteria, idsFilter } = catalogFilters(req.query);
     // Cursor is an opaque offset scoped to currently applied query; stock always comes from PostgreSQL.
     const offset = q.cursor
@@ -277,7 +273,7 @@ export async function registerCatalog(app: FastifyInstance) {
       serverNow: new Date().toISOString(),
     };
   });
-  app.get("/items/:id", async (req) => {
+  app.get("/items/:id", { config: { publicRead: true } }, async (req) => {
     const { id } = uuidParam.parse(req.params);
     const row = (await readItems([id]))[0];
     assert(row && row.publication !== "DRAFT", 404, "NOT_FOUND", "Вещь не найдена");

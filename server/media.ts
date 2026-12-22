@@ -379,7 +379,7 @@ export async function serveMedia(app: FastifyInstance) {
       .parse(req.params);
     const a = (
       await pool.query(
-        "SELECT m.*,i.publication,i.physical FROM media_assets m JOIN items i ON i.id=m.item_id WHERE m.id=$1",
+        "SELECT m.item_id,m.state,i.publication,i.physical FROM media_assets m JOIN items i ON i.id=m.item_id WHERE m.id=$1",
         [id],
       )
     ).rows[0];
