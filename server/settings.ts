@@ -2,6 +2,7 @@ import { launchSettingsReady, orderingIssue, publicSettings } from "./public-set
 import { randomBytes } from "node:crypto";
 import { statfs } from "node:fs/promises";
 import type { FastifyInstance } from "fastify";
+import type { PoolClient } from "pg";
 import { z } from "zod";
 import { pool, tx } from "./db.js";
 import { coalescePublicReads } from "./public-read.js";
@@ -60,15 +61,15 @@ const settingsSchema = z.object({
   carriers: z.object({ BELPOST: carrier, EUROPOST: carrier }),
   acceptingOrders: z.boolean(),
 });
-export async function settings() {
+export async function settings(db: PoolClient | typeof pool = pool) {
   const r = (
-    await pool.query("SELECT value,version FROM store_settings WHERE id=true")
+    await db.query("SELECT value,version FROM store_settings WHERE id=true")
   ).rows[0];
   return { about: "", phoneIsTest: true, documentStatus: "DRAFT", ...r.value, buyerGuide: { ...defaultBuyerGuide, ...r.value.buyerGuide }, version: r.version };
 }
 export async function registerSettings(app: FastifyInstance) {
-  app.get("/settings", { config: { publicRead: true } }, coalescePublicReads(async () => {
-    const s = await settings();
+  app.get("/settings", { config: { publicRead: true } }, coalescePublicReads(async (db) => {
+    const s = await settings(db);
     return { ...publicSettings(s), usageAnalytics: config.production };
   }));
   app.get("/delivery/options", async () => {
@@ -91,7 +92,7 @@ export async function registerSettings(app: FastifyInstance) {
     message:
       "Укажите номер/индекс и адрес отделения. Сотрудник сверит их на официальном сайте почты.",
   }));
-  app.get("/owner/settings", settings);
+  app.get("/owner/settings", () => settings());
   app.patch("/owner/settings", async (req) => {
     const next = settingsSchema.parse(req.body);
     if (next.acceptingOrders)

@@ -211,8 +211,8 @@ export async function createDraft(c: PoolClient, actorId: string, b: z.infer<typ
 export async function registerCatalog(app: FastifyInstance) {
   registerSearches(app);
   const optionOrder = new Intl.Collator("ru", { numeric: true });
-  app.get("/catalog/options", { config: { publicRead: true } }, coalescePublicReads(async () => {
-    const { rows: [options] } = await pool.query<{
+  app.get("/catalog/options", { config: { publicRead: true } }, coalescePublicReads(async (db) => {
+    const { rows: [options] } = await db.query<{
       brand: string[] | null; color: string[] | null; material: string[] | null; season: string[] | null;
       sizes: { sizeLabel: string; sizeSystem?: string }[] | null;
     }>(

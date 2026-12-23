@@ -1,6 +1,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { setImmediate } from "node:timers/promises";
 import { buildApp } from "../server/app.js";
 import { readItems } from "../server/catalog.js";
 import { coalescePublicReads } from "../server/public-read.js";
@@ -171,6 +173,57 @@ test("each public reference shares one SQL read per burst, never a response acro
     await app.inject(path);
     assert.equal(spy.mock.callCount(), 2, path);
   }
+});
+
+test("queued public reads share one checkout across turns and release it after a failed query", async () => {
+  const held = await Promise.all(Array.from({ length: pool.options.max }, () => pool.connect()));
+  try {
+    const ahead = pool.query("SELECT 1");
+    assert.equal(pool.waitingCount, 1);
+    let calls = 0;
+    const read = coalescePublicReads(async db => {
+      calls++;
+      assert.notEqual(db, pool);
+      await db.query("SELECT 1/0");
+    });
+    const first = read();
+    assert.equal(pool.waitingCount, 2);
+    await setImmediate();
+    assert.equal(read(), first);
+    assert.equal(pool.waitingCount, 2);
+    held.pop()!.release();
+    await ahead;
+    await assert.rejects(first, { code: "22012" });
+    assert.equal(calls, 1);
+    assert.equal(pool.waitingCount, 0);
+    await pool.query("SELECT 1");
+  } finally {
+    for (const client of held) client.release();
+  }
+});
+
+test("a failed checkout clears the public read group for a retry", async t => {
+  t.mock.getter(pool, "waitingCount", () => 1);
+  const checkout = t.mock.method(pool, "connect", async () => { throw new Error("checkout failed"); });
+  const read = coalescePublicReads(async () => "ok");
+  await assert.rejects(read(), /checkout failed/);
+  checkout.mock.restore();
+  assert.equal(await read(), "ok");
+});
+
+test("a socket error discards the checked-out connection and removes the listener", async t => {
+  const release = t.mock.fn();
+  const client = Object.assign(new EventEmitter(), { release });
+  t.mock.getter(pool, "waitingCount", () => 1);
+  t.mock.method(pool, "connect", async () => client);
+  const read = coalescePublicReads(async () => {
+    const error = new Error("connection lost");
+    client.emit("error", error);
+    throw error;
+  });
+  await assert.rejects(read(), /connection lost/);
+  assert.equal(client.listenerCount("error"), 0);
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[true]]);
 });
 
 test("later reads never join an older snapshot or retain a rejected query", async () => {

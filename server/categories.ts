@@ -21,8 +21,8 @@ const input = z.object({
 }).strict();
 const columns = 'id,name,measurements,sort_order AS "sortOrder",archived,version';
 
-export async function readCategories(includeArchived = false) {
-  return (await pool.query(
+export async function readCategories(includeArchived = false, db: PoolClient | typeof pool = pool) {
+  return (await db.query(
     `SELECT ${columns} FROM categories WHERE ($1 OR NOT archived) ORDER BY sort_order,lower(name),id`,
     [includeArchived],
   )).rows;
@@ -32,7 +32,7 @@ export async function assertActiveCategory(c: PoolClient, id: string) {
   assert(row && !row.archived, 422, "CATEGORY", "Выберите действующую категорию");
 }
 export async function registerCategories(app: FastifyInstance) {
-  app.get("/categories", { config: { publicRead: true } }, coalescePublicReads(() => readCategories()));
+  app.get("/categories", { config: { publicRead: true } }, coalescePublicReads(db => readCategories(false, db)));
   app.get("/staff/categories", () => readCategories(true));
   app.get("/owner/categories", () => readCategories(true));
   app.post("/owner/categories", async req => {
