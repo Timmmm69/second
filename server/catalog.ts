@@ -9,6 +9,7 @@ import { encrypt } from "./crypto.js";
 import { catalogCriteria } from "../shared/search.js";
 import { countMatches, criteriaSchema, currentMatches, registerSearches, temporary } from "./searches.js";
 import { pool } from "./db.js";
+import { coalescePublicReads } from "./public-read.js";
 import { AppError, assert } from "./errors.js";
 import { lockItems, setPhysical, audit, idem } from "./inventory.js";
 import { assertActiveCategory } from "./categories.js";
@@ -210,8 +211,8 @@ export async function createDraft(c: PoolClient, actorId: string, b: z.infer<typ
 export async function registerCatalog(app: FastifyInstance) {
   registerSearches(app);
   const optionOrder = new Intl.Collator("ru", { numeric: true });
-  app.get("/catalog/options", { config: { publicRead: true } }, async () => {
-    const { rows: [options] } = await pool.query<{
+  app.get("/catalog/options", { config: { publicRead: true } }, coalescePublicReads(async (db) => {
+    const { rows: [options] } = await db.query<{
       brand: string[] | null; color: string[] | null; material: string[] | null; season: string[] | null;
       sizes: { sizeLabel: string; sizeSystem?: string }[] | null;
     }>(
@@ -234,7 +235,7 @@ export async function registerCatalog(app: FastifyInstance) {
       }
       return [key, [...values.values()].sort(optionOrder.compare)];
     }));
-  });
+  }));
 
   app.post("/catalog/availability", { config: { publicRead: true } }, async (req) => {
     const { itemIds } = z.object({ itemIds: z.array(z.uuid()).max(100) }).strict().parse(req.body);

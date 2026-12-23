@@ -238,7 +238,10 @@ ${image ? `<meta property="og:image" content="${escape(image)}">` : ""}
           if (relative === "index.html" || relative === "catalog-start.js") {
             // Revalidate unversioned entry resources after deploys.
             res.header("Cache-Control", "no-cache");
-          } else if (/^assets\/[^/]+-[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(relative)) {
+          } else if (
+            /^assets\/[^/]+-[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(relative) ||
+            /^assets\/(?:luchok-brand|search-knit)-[A-Za-z0-9_-]{8}\.webp$/.test(relative)
+          ) {
             // Only Vite-fingerprinted assets are safe to keep indefinitely.
             res.header("Cache-Control", "public, max-age=31536000, immutable");
           }

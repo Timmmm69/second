@@ -17,6 +17,16 @@ export const maxPhotoBytes = 15 * 1024 * 1024;
 export const maxPhotoPixels = 40000000;
 export const maxPhotos = 12;
 
+async function linkOrCopy(from: string, to: string) {
+  try {
+    await link(from, to);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!["EXDEV", "EPERM", "ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EMLINK"].includes(code ?? "")) throw error;
+    await copyFile(from, to);
+  }
+}
+
 // Duplicating a card must never send its images back through Sharp. Image files
 // are immutable after creation: rotation writes a new staged file and renames
 // it over the edited asset only. Hard links therefore preserve independence
@@ -27,15 +37,7 @@ export async function cloneMediaFiles(sourceId: string, duplicateId: string) {
   await mkdir(target);
   try {
     for (const filename of ["original.webp", ...widths.map((width) => width + ".webp")]) {
-      const from = path.join(source, filename);
-      const to = path.join(target, filename);
-      try {
-        await link(from, to);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (!["EXDEV", "EPERM", "ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EMLINK"].includes(code ?? "")) throw error;
-        await copyFile(from, to);
-      }
+      await linkOrCopy(path.join(source, filename), path.join(target, filename));
     }
   } catch (error) {
     await rm(target, { recursive: true, force: true });
@@ -97,11 +99,24 @@ async function writePhoto(
       .toColorspace("srgb")
       .webp({ quality: 94 })
       .toFile(original);
-    for (const w of widths)
+    // withoutEnlargement can give two variants the same size. Only reuse
+    // identical encoder settings within this staged, orientation-corrected image.
+    const encoded = new Map<string, string>();
+    for (const w of widths) {
+      const quality = w < 500 ? 80 : 88;
+      const key = Math.min(w, meta.width) + ":" + quality;
+      const file = path.join(stage, w + ".webp");
+      const existing = encoded.get(key);
+      if (existing) {
+        await linkOrCopy(existing, file);
+        continue;
+      }
       await sharp(original)
         .resize({ width: w, withoutEnlargement: true })
-        .webp({ quality: w < 500 ? 80 : 88 })
-        .toFile(path.join(stage, w + ".webp"));
+        .webp({ quality })
+        .toFile(file);
+      encoded.set(key, file);
+    }
     await mkdir(target, { recursive: true });
     for (const name of ["original.webp", ...widths.map((w) => w + ".webp")])
       await rename(path.join(stage, name), path.join(target, name));

@@ -1,8 +1,11 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { setImmediate } from "node:timers/promises";
 import { buildApp } from "../server/app.js";
 import { readItems } from "../server/catalog.js";
+import { coalescePublicReads } from "../server/public-read.js";
 import { pool } from "../server/db.js";
 import { migrate } from "../server/migrate.js";
 
@@ -153,6 +156,100 @@ test("public catalog count uses the full matching set without loading media", as
     assert.equal(total.statusCode, 422);
   }
   assert.equal((await app.inject("/api/staff/items")).statusCode, 401);
+});
+
+test("each public reference shares one SQL read per burst, never a response across bursts", async (t) => {
+  const spy = t.mock.method(pool, "query");
+  for (const path of ["/api/categories", "/api/settings", "/api/catalog/options"]) {
+    spy.mock.resetCalls();
+    const replies = await Promise.all(Array.from({ length: 5 }, () => app.inject(path)));
+    assert.equal(spy.mock.callCount(), 1, path);
+    for (const reply of replies) {
+      assert.equal(reply.statusCode, 200);
+      assert.equal(reply.body, replies[0].body);
+      assert.equal(reply.headers["cache-control"], "no-store");
+    }
+    assert.equal(new Set(replies.map(r => r.headers["x-request-id"])).size, replies.length);
+    await app.inject(path);
+    assert.equal(spy.mock.callCount(), 2, path);
+  }
+});
+
+test("queued public reads share one checkout across turns and release it after a failed query", async () => {
+  const held = await Promise.all(Array.from({ length: pool.options.max }, () => pool.connect()));
+  try {
+    const ahead = pool.query("SELECT 1");
+    assert.equal(pool.waitingCount, 1);
+    let calls = 0;
+    const read = coalescePublicReads(async db => {
+      calls++;
+      assert.notEqual(db, pool);
+      await db.query("SELECT 1/0");
+    });
+    const first = read();
+    assert.equal(pool.waitingCount, 2);
+    await setImmediate();
+    assert.equal(read(), first);
+    assert.equal(pool.waitingCount, 2);
+    held.pop()!.release();
+    await ahead;
+    await assert.rejects(first, { code: "22012" });
+    assert.equal(calls, 1);
+    assert.equal(pool.waitingCount, 0);
+    await pool.query("SELECT 1");
+  } finally {
+    for (const client of held) client.release();
+  }
+});
+
+test("a failed checkout clears the public read group for a retry", async t => {
+  t.mock.getter(pool, "waitingCount", () => 1);
+  const checkout = t.mock.method(pool, "connect", async () => { throw new Error("checkout failed"); });
+  const read = coalescePublicReads(async () => "ok");
+  await assert.rejects(read(), /checkout failed/);
+  checkout.mock.restore();
+  assert.equal(await read(), "ok");
+});
+
+test("a socket error discards the checked-out connection and removes the listener", async t => {
+  const release = t.mock.fn();
+  const client = Object.assign(new EventEmitter(), { release });
+  t.mock.getter(pool, "waitingCount", () => 1);
+  t.mock.method(pool, "connect", async () => client);
+  const read = coalescePublicReads(async () => {
+    const error = new Error("connection lost");
+    client.emit("error", error);
+    throw error;
+  });
+  await assert.rejects(read(), /connection lost/);
+  assert.equal(client.listenerCount("error"), 0);
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[true]]);
+});
+
+test("later reads never join an older snapshot or retain a rejected query", async () => {
+  let release!: (value: number) => void;
+  const delayed = new Promise<number>(resolve => { release = resolve; });
+  let started!: () => void;
+  const reading = new Promise<void>(resolve => { started = resolve; });
+  let calls = 0;
+  const read = coalescePublicReads(async () => {
+    calls++;
+    if (calls === 1) {
+      started();
+      return delayed;
+    }
+    if (calls === 3) throw new Error("database unavailable");
+    return calls;
+  });
+  const old = read();
+  await reading;
+  const fresh = read();
+  assert.notEqual(fresh, old);
+  assert.equal(await fresh, 2);
+  release(1);
+  assert.equal(await old, 1);
+  await assert.rejects(read(), /database unavailable/);
+  assert.equal(await read(), 4);
 });
 
 test("public reads with a staff cookie skip session SQL without changing private access", async (t) => {
