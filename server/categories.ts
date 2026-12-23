@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { pool } from "./db.js";
+import { coalescePublicReads } from "./public-read.js";
 import { assert } from "./errors.js";
 import { audit, idem } from "./inventory.js";
 
@@ -31,7 +32,7 @@ export async function assertActiveCategory(c: PoolClient, id: string) {
   assert(row && !row.archived, 422, "CATEGORY", "Выберите действующую категорию");
 }
 export async function registerCategories(app: FastifyInstance) {
-  app.get("/categories", { config: { publicRead: true } }, () => readCategories());
+  app.get("/categories", { config: { publicRead: true } }, coalescePublicReads(() => readCategories()));
   app.get("/staff/categories", () => readCategories(true));
   app.get("/owner/categories", () => readCategories(true));
   app.post("/owner/categories", async req => {

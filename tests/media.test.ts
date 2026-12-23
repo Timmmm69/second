@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { crc32 } from "node:zlib";
@@ -26,6 +26,24 @@ test("photo processing rejects overlap and releases its slot after decode and wr
       ["1600.webp", "240.webp", "480.webp", "960.webp", "original.webp"]);
     await processPhoto(input, path.join(dir, "retry"));
     assert.deepEqual((await readdir(dir)).sort(), ["0", "retry"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("small photo variants retain the exact bytes of independent encodes at each quality", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "media-variants-"));
+  try {
+    const pixels = Buffer.alloc(180 * 110 * 3);
+    for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 31 + Math.floor(i / 97)) % 256;
+    const input = await sharp(pixels, { raw: { width: 180, height: 110, channels: 3 } }).png().toBuffer();
+    await processPhoto(input, dir);
+    for (const width of [240, 480, 960, 1600]) {
+      const expected = await sharp(path.join(dir, "original.webp"))
+        .resize({ width, withoutEnlargement: true })
+        .webp({ quality: width < 500 ? 80 : 88 }).toBuffer();
+      assert.deepEqual(await readFile(path.join(dir, width + ".webp")), expected);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

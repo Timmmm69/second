@@ -4,6 +4,7 @@ import { statfs } from "node:fs/promises";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { pool, tx } from "./db.js";
+import { coalescePublicReads } from "./public-read.js";
 import { assert } from "./errors.js";
 import { digest, decrypt } from "./crypto.js";
 import { config } from "./config.js";
@@ -66,10 +67,10 @@ export async function settings() {
   return { about: "", phoneIsTest: true, documentStatus: "DRAFT", ...r.value, buyerGuide: { ...defaultBuyerGuide, ...r.value.buyerGuide }, version: r.version };
 }
 export async function registerSettings(app: FastifyInstance) {
-  app.get("/settings", { config: { publicRead: true } }, async () => {
+  app.get("/settings", { config: { publicRead: true } }, coalescePublicReads(async () => {
     const s = await settings();
     return { ...publicSettings(s), usageAnalytics: config.production };
-  });
+  }));
   app.get("/delivery/options", async () => {
     const s = await settings();
     const open = !orderingIssue(s);
